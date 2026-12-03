@@ -1,0 +1,10 @@
+RFC 3161 Trusted Timestamp Verification (algo_core)
+SHA256SUMS.txt SHA-256: 67ce19063c88734f90c9e861e6971ca9c076b05526d3a422ffca92364cef1cf3
+FreeTSA  : Time stamp: Dec  3 13:31:18 2026 GMT (verified OK)
+DigiCert : Time stamp: Dec  3 13:31:19 2026 GMT
+
+Verify file hashes:
+  sha256sum -c timestamps/SHA256SUMS.txt
+
+Verify FreeTSA RFC 3161 token offline:
+  openssl ts -verify -data timestamps/SHA256SUMS.txt -in timestamps/SHA256SUMS.freetsa.tsr -CAfile timestamps/certs/freetsa_cacert.pem -untrusted timestamps/certs/freetsa_tsa.crt

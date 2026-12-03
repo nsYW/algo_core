@@ -1,0 +1,24 @@
+cmake_minimum_required(VERSION 3.22)
+project(algo_core LANGUAGES CXX)
+
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
+
+add_library(algo_core STATIC
+    src/text_scan_scalar.cpp
+    src/bitset_scan_scalar.cpp
+    src/parser_simd_avx2.cpp
+    src/var_simd_avx2.cpp
+)
+target_compile_features(algo_core PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(algo_core PUBLIC /nologo /O2 /W4 /wd4324 /utf-8 /EHsc /fp:precise)
+    set_source_files_properties(
+        src/parser_simd_avx2.cpp
+        src/var_simd_avx2.cpp
+        PROPERTIES COMPILE_OPTIONS "/arch:AVX2"
+    )
+endif()
+target_include_directories(algo_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
