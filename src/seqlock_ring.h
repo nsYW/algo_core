@@ -171,4 +171,90 @@ private:
     Slot slots_[kSlots]{};
 };
 
+// Wait-free single-word 64-bit atomic cache mapping (epoch, key_bits) -> 1-bit value.
+// Bit layout of each 64-bit entry:
+//   [63 .. 60]         : 4-bit reset generation salt (prevents stale stores across Reset())
+//   [59 .. kKeyBits+1] : session-relative epoch_off (0 reserved for empty)
+//   [kKeyBits .. 1]    : key (kKeyBits)
+//   [0]                : cached boolean bit (0 or 1)
+template <uint32_t kTableBits, uint32_t kKeyBits>
+class AtomicEpochBitCache {
+public:
+    static_assert(kTableBits >= 4u && kTableBits <= 22u, "kTableBits out of range");
+    static_assert(kKeyBits >= 1u && kKeyBits <= 51u, "kKeyBits must leave >= 8 epoch bits + 4 salt bits");
+
+    static constexpr uint32_t kTableSize   = 1u << kTableBits;
+    static constexpr uint32_t kTableMask   = kTableSize - 1u;
+    static constexpr uint32_t kSaltBits    = 4u;
+    static constexpr uint32_t kEpochBits   = 63u - kKeyBits - kSaltBits;
+    static constexpr uint64_t kKeyMask     = (1ULL << kKeyBits) - 1ULL;
+    static constexpr uint64_t kMaxEpochOff = (1ULL << kEpochBits) - 16ULL;
+
+    struct Snapshot {
+        uint32_t reset_gen;
+        uint64_t base_ep;
+        uint64_t tag63;
+        uint32_t idx;
+        bool     valid;
+    };
+
+    __forceinline Snapshot Prepare(uint64_t raw_ep, uint64_t key) const noexcept {
+        Snapshot s{};
+        if ((key & ~kKeyMask) != 0ULL) return s;
+        const uint32_t rg = reset_gen_.load(std::memory_order_acquire);
+        if ((rg & 1u) != 0u) return s;
+        const uint64_t base = base_ep_.load(std::memory_order_acquire);
+        if (raw_ep < base) return s;
+        const uint64_t ep_off = (raw_ep - base) + 1ULL;
+        if (ep_off == 0ULL || ep_off >= kMaxEpochOff) return s;
+        const uint64_t salt = static_cast<uint64_t>((rg >> 1) & 0x0Fu);
+        s.reset_gen = rg;
+        s.base_ep   = base;
+        s.tag63     = (salt << (kKeyBits + kEpochBits)) | (ep_off << kKeyBits) | key;
+        s.idx       = static_cast<uint32_t>(((key ^ (key >> 19)) * 0x9E3779B97F4A7C15ULL) >> (64u - kTableBits)) & kTableMask;
+        s.valid     = true;
+        return s;
+    }
+
+    __forceinline bool TryLookup(const Snapshot& s, uint8_t& out_bit) const noexcept {
+        if (!s.valid) return false;
+        const uint64_t entry = slots_[s.idx].load(std::memory_order_relaxed);
+        if ((entry >> 1) != s.tag63) return false;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (reset_gen_.load(std::memory_order_relaxed) != s.reset_gen ||
+            base_ep_.load(std::memory_order_relaxed) != s.base_ep) {
+            return false;
+        }
+        out_bit = static_cast<uint8_t>(entry & 1ULL);
+        return true;
+    }
+
+    __forceinline void Store(const Snapshot& s, uint8_t bit) noexcept {
+        if (!s.valid) return;
+        if (reset_gen_.load(std::memory_order_acquire) != s.reset_gen ||
+            base_ep_.load(std::memory_order_acquire) != s.base_ep) {
+            return;
+        }
+        slots_[s.idx].store((s.tag63 << 1) | (bit != 0u ? 1ULL : 0ULL), std::memory_order_relaxed);
+    }
+
+    void Reset(uint64_t new_base_ep) noexcept {
+        uint32_t rg = reset_gen_.load(std::memory_order_relaxed);
+        while ((rg & 1u) != 0u ||
+               !reset_gen_.compare_exchange_weak(rg, rg + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            _mm_pause();
+        }
+        for (uint32_t i = 0; i < kTableSize; ++i) {
+            slots_[i].store(0ULL, std::memory_order_relaxed);
+        }
+        base_ep_.store(new_base_ep, std::memory_order_release);
+        reset_gen_.store(rg + 2u, std::memory_order_release);
+    }
+
+private:
+    alignas(64) std::atomic<uint32_t> reset_gen_{0};
+    alignas(64) std::atomic<uint64_t> base_ep_{1};
+    alignas(64) std::atomic<uint64_t> slots_[kTableSize]{};
+};
+
 }
