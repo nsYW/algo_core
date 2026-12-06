@@ -36,30 +36,47 @@ __forceinline uint64_t HashStringView64(std::string_view sv) noexcept {
     return HashStringView64(sv.data(), sv.size());
 }
 
+// Branchless 64-bit SWAR ASCII tolower: maps ['A'..'Z'] -> ['a'..'z'] and leaves
+// all other bytes in [0x00..0xFF] (including non-ASCII >= 0x80) bit-identically untouched.
+constexpr uint64_t SwarLowerAscii8(uint64_t w) noexcept {
+    constexpr uint64_t kLo7 = 0x7F7F7F7F7F7F7F7FULL;
+    constexpr uint64_t kHi1 = 0x8080808080808080ULL;
+    constexpr uint64_t kGeA = 0x3F3F3F3F3F3F3F3FULL; // 0x80 - 'A'
+    constexpr uint64_t kGtZ = 0x2525252525252525ULL; // 0x80 - ('Z' + 1)
+    const uint64_t lo7   = w & kLo7;
+    const uint64_t upper = ((lo7 + kGeA) ^ (lo7 + kGtZ)) & ~w & kHi1;
+    return w | (upper >> 2);
+}
+
+namespace detail {
+constexpr bool VerifySwarLowerAscii8() noexcept {
+    for (uint32_t b = 0u; b < 256u; ++b) {
+        const uint64_t in = (static_cast<uint64_t>(b) << 8) | 0xFFULL |
+                            (static_cast<uint64_t>(b) << 24) | (0xC1ULL << 16);
+        const uint64_t out = SwarLowerAscii8(in);
+        const uint8_t exp = (b >= 'A' && b <= 'Z') ? static_cast<uint8_t>(b + 32u) : static_cast<uint8_t>(b);
+        if (static_cast<uint8_t>(out & 0xFFu) != 0xFFu) return false;
+        if (static_cast<uint8_t>((out >> 8) & 0xFFu) != exp) return false;
+        if (static_cast<uint8_t>((out >> 16) & 0xFFu) != 0xC1u) return false;
+        if (static_cast<uint8_t>((out >> 24) & 0xFFu) != exp) return false;
+    }
+    return true;
+}
+static_assert(VerifySwarLowerAscii8(), "SwarLowerAscii8 must be bit-exact over 0x00..0xFF");
+} // namespace detail
+
 __forceinline uint64_t HashLowerAscii64(const char* s, size_t len) noexcept {
     uint64_t h = 0x9E3779B97F4A7C15ULL ^ (static_cast<uint64_t>(len) * 0xBF58476D1CE4E5B9ULL);
     size_t i = 0;
     for (; i + 8 <= len; i += 8) {
-        uint8_t tmp[8];
-        for (size_t k = 0; k < 8; ++k) {
-            uint8_t c = static_cast<uint8_t>(s[i + k]);
-            if (c >= 'A' && c <= 'Z') c = static_cast<uint8_t>(c + 32u);
-            tmp[k] = c;
-        }
         uint64_t w = 0;
-        std::memcpy(&w, tmp, 8);
-        h = RapidMix(h ^ w);
+        std::memcpy(&w, s + i, 8);
+        h = RapidMix(h ^ SwarLowerAscii8(w));
     }
     if (i < len) {
-        uint8_t tmp[8]{};
-        for (size_t k = 0; i + k < len; ++k) {
-            uint8_t c = static_cast<uint8_t>(s[i + k]);
-            if (c >= 'A' && c <= 'Z') c = static_cast<uint8_t>(c + 32u);
-            tmp[k] = c;
-        }
         uint64_t tail = 0;
-        std::memcpy(&tail, tmp, 8);
-        h = RapidMix(h ^ tail);
+        std::memcpy(&tail, s + i, len - i);
+        h = RapidMix(h ^ SwarLowerAscii8(tail));
     }
     return h ? h : 1ULL;
 }
@@ -88,7 +105,7 @@ struct alignas(32) UmbraHashSlot {
     __forceinline bool Matches(uint32_t h32, const char* key, uint32_t klen) const noexcept {
         if (hash32 != h32 || len != klen) return false;
         const uint32_t plen = (klen < 12u) ? klen : 12u;
-        if (std::memcmp(prefix, key, plen) != 0) return false;
+        if (plen > 0u && (!key || std::memcmp(prefix, key, plen) != 0)) return false;
         if (klen <= 12u) return true;
         return full_ptr && std::memcmp(full_ptr + 12, key + 12, klen - 12u) == 0;
     }

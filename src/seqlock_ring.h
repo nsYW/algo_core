@@ -1,10 +1,32 @@
 #pragma once
 #include <atomic>
+#include <bit>
+#include <cstddef>
 #include <cstdint>
-#include <immintrin.h>
+#include <cstring>
+#include <thread>
 #include <type_traits>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#elif defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#endif
 
 namespace eng::algo {
+
+inline void CpuPause() noexcept {
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+    _mm_pause();
+#elif defined(_M_ARM64) || defined(__aarch64__)
+#if defined(_MSC_VER)
+    __yield();
+#else
+    __asm__ __volatile__("yield" ::: "memory");
+#endif
+#else
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+}
 
 struct SplitMix64Hasher {
     template <typename KeyT>
@@ -21,46 +43,129 @@ struct SplitMix64Hasher {
 
 template <typename ValueT, uint32_t kSize>
 struct LockFreePtrCache {
-    static_assert((kSize & (kSize - 1u)) == 0u, "kSize must be a power of two");
-    struct Slot {
+    static_assert(kSize >= 1u && (kSize & (kSize - 1u)) == 0u, "kSize must be a power of two");
+    struct alignas(64) Slot {
         std::atomic<uintptr_t> key{0};
         ValueT val{};
     };
     Slot slots[kSize]{};
 
+    static uint32_t SlotIndex(uintptr_t key) noexcept {
+        if constexpr (kSize == 1u) {
+            return 0u;
+        } else {
+            constexpr unsigned kShift = 64u - static_cast<unsigned>(std::countr_zero(kSize));
+            return static_cast<uint32_t>((static_cast<uint64_t>(key) * 0x9E3779B97F4A7C15ULL) >> kShift) & (kSize - 1u);
+        }
+    }
+
     template <typename BuildFn>
     ValueT* GetOrBuild(uintptr_t key, BuildFn&& build_fn) {
         if (key <= 1u) return nullptr;
-        const uint32_t base = static_cast<uint32_t>((key >> 4) * 0x9E3779B1u) & (kSize - 1u);
-        for (uint32_t probe = 0; probe < 16u; ++probe) {
+        const uint32_t base = SlotIndex(key);
+        constexpr uint32_t kMaxProbes  = (kSize < 16u) ? kSize : 16u;
+        constexpr uint32_t kMaxRetries = 4u;
+        constexpr uint32_t kPauseSpins = 64u;
+        constexpr uint32_t kMaxSpins   = 4096u;
+
+        for (uint32_t probe = 0u; probe < kMaxProbes; ++probe) {
             Slot& sl = slots[(base + probe) & (kSize - 1u)];
-            uintptr_t cur = sl.key.load(std::memory_order_acquire);
-            if (cur == key) return &sl.val;
-            if (cur == 0u) {
-                uintptr_t exp = 0u;
-                if (sl.key.compare_exchange_strong(exp, 1u, std::memory_order_acq_rel)) {
-                    struct BuildResetGuard {
-                        std::atomic<uintptr_t>& k;
-                        bool committed = false;
-                        ~BuildResetGuard() noexcept {
-                            if (!committed) k.store(0u, std::memory_order_release);
-                        }
-                    } guard{sl.key};
-                    build_fn(sl.val);
-                    sl.key.store(key, std::memory_order_release);
-                    guard.committed = true;
-                    return &sl.val;
+            bool saw_other_key = false;
+            for (uint32_t retry = 0u; retry < kMaxRetries; ++retry) {
+                uintptr_t cur = sl.key.load(std::memory_order_acquire);
+                if (cur == key) return &sl.val;
+                if (cur == 0u) {
+                    uintptr_t exp = 0u;
+                    if (sl.key.compare_exchange_strong(exp, 1u, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                        struct BuildResetGuard {
+                            std::atomic<uintptr_t>& k;
+                            bool committed = false;
+                            ~BuildResetGuard() noexcept {
+                                if (!committed) k.store(0u, std::memory_order_release);
+                            }
+                        } guard{sl.key};
+                        build_fn(sl.val);
+                        sl.key.store(key, std::memory_order_release);
+                        guard.committed = true;
+                        return &sl.val;
+                    }
+                    cur = exp;
+                    if (cur == key) return &sl.val;
+                    if (cur == 0u) continue;
                 }
-                cur = sl.key.load(std::memory_order_acquire);
+                if (cur == 1u) {
+                    uint32_t spin = 0u;
+                    while (cur == 1u && spin < kMaxSpins) {
+                        if (spin < kPauseSpins) {
+                            CpuPause();
+                        } else {
+                            std::this_thread::yield();
+                        }
+                        ++spin;
+                        cur = sl.key.load(std::memory_order_acquire);
+                    }
+                    if (cur == key) return &sl.val;
+                    if (cur == 1u) {
+                        // Bounded backoff exhausted while slot is still building;
+                        // do not advance probe to avoid duplicate key insertion.
+                        return nullptr;
+                    }
+                    if (cur == 0u) continue;
+                }
+                // cur > 1u && cur != key: committed different key, safe to advance probe.
+                saw_other_key = true;
+                break;
             }
-            if (cur == 1u) {
-                while (sl.key.load(std::memory_order_acquire) == 1u) { _mm_pause(); }
-                if (sl.key.load(std::memory_order_acquire) == key) return &sl.val;
+            if (!saw_other_key) {
+                // Retries exhausted on an unresolved slot (0 or 1);
+                // abort rather than advancing and risking duplicate key insertion.
+                const uintptr_t final_cur = sl.key.load(std::memory_order_acquire);
+                if (final_cur == key) return &sl.val;
+                return nullptr;
             }
         }
         return nullptr;
     }
 };
+
+namespace detail {
+
+template <typename T>
+struct AtomicWordBox {
+    static_assert(std::is_trivially_copyable_v<T>, "T must be trivially copyable");
+    static constexpr size_t kWordBytes =
+        (sizeof(T) >= 8u && (sizeof(T) % 8u) == 0u && alignof(T) >= 8u) ? 8u :
+        (sizeof(T) >= 4u && (sizeof(T) % 4u) == 0u && alignof(T) >= 4u) ? 4u :
+        (sizeof(T) >= 2u && (sizeof(T) % 2u) == 0u && alignof(T) >= 2u) ? 2u : 1u;
+    using WordT = std::conditional_t<kWordBytes == 8u, uint64_t,
+                  std::conditional_t<kWordBytes == 4u, uint32_t,
+                  std::conditional_t<kWordBytes == 2u, uint16_t, uint8_t>>>;
+    static_assert(std::atomic_ref<WordT>::is_always_lock_free, "Seqlock word type must be lock-free");
+    static constexpr size_t kNumWords = sizeof(T) / sizeof(WordT);
+
+    alignas(alignof(T) > alignof(WordT) ? alignof(T) : alignof(WordT))
+    mutable WordT words[kNumWords]{};
+
+    __forceinline T LoadRelaxed() const noexcept {
+        alignas(T) WordT tmp[kNumWords];
+        for (size_t i = 0; i < kNumWords; ++i) {
+            tmp[i] = std::atomic_ref<WordT>(words[i]).load(std::memory_order_relaxed);
+        }
+        T out{};
+        std::memcpy(&out, tmp, sizeof(T));
+        return out;
+    }
+
+    __forceinline void StoreRelaxed(const T& val) noexcept {
+        alignas(T) WordT tmp[kNumWords];
+        std::memcpy(tmp, &val, sizeof(T));
+        for (size_t i = 0; i < kNumWords; ++i) {
+            std::atomic_ref<WordT>(words[i]).store(tmp[i], std::memory_order_relaxed);
+        }
+    }
+};
+
+} // namespace detail
 
 template <typename KeyT,
           typename ValueT,
@@ -74,10 +179,10 @@ public:
     static_assert(std::is_trivially_copyable_v<ValueT>, "ValueT must be trivially copyable");
 
     struct alignas(kSlotAlign) Slot {
-        std::atomic<uint32_t> seq{0};
-        uint32_t              epoch{0};
-        KeyT                  key{};
-        ValueT                val{};
+        std::atomic<uint32_t>        seq{0};
+        mutable uint32_t             epoch{0};
+        detail::AtomicWordBox<KeyT>  key{};
+        detail::AtomicWordBox<ValueT> val{};
     };
 
     // Single-shot wait-free lookup (never pauses; returns false immediately on concurrent writer).
@@ -87,9 +192,9 @@ public:
         const Slot& sl = slots_[HashFn::Hash(key) & (kSlots - 1u)];
         uint32_t s0 = sl.seq.load(std::memory_order_acquire);
         if (s0 & 1u) return false;
-        uint32_t ep = sl.epoch;
-        KeyT     k  = sl.key;
-        ValueT   v  = sl.val;
+        const uint32_t ep = std::atomic_ref<uint32_t>(sl.epoch).load(std::memory_order_relaxed);
+        const KeyT     k  = sl.key.LoadRelaxed();
+        const ValueT   v  = sl.val.LoadRelaxed();
         std::atomic_thread_fence(std::memory_order_acquire);
         if (sl.seq.load(std::memory_order_relaxed) == s0 && ep == cur_epoch && k == key) {
             out_val = v;
@@ -104,12 +209,12 @@ public:
         for (int attempt = 0; attempt < 3; ++attempt) {
             uint32_t s0 = sl.seq.load(std::memory_order_acquire);
             if (s0 & 1u) {
-                _mm_pause();
+                CpuPause();
                 continue;
             }
-            uint32_t ep = sl.epoch;
-            KeyT     k  = sl.key;
-            ValueT   v  = sl.val;
+            const uint32_t ep = std::atomic_ref<uint32_t>(sl.epoch).load(std::memory_order_relaxed);
+            const KeyT     k  = sl.key.LoadRelaxed();
+            const ValueT   v  = sl.val.LoadRelaxed();
             std::atomic_thread_fence(std::memory_order_acquire);
             uint32_t s1 = sl.seq.load(std::memory_order_relaxed);
             if (s0 == s1) {
@@ -128,12 +233,13 @@ public:
         Slot& sl = slots_[HashFn::Hash(key) & (kSlots - 1u)];
         uint32_t s0 = sl.seq.load(std::memory_order_relaxed);
         if (s0 & 1u) return;
-        if (!sl.seq.compare_exchange_strong(s0, s0 + 1u, std::memory_order_acquire, std::memory_order_relaxed)) {
+        if (!sl.seq.compare_exchange_strong(s0, s0 + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             return;
         }
-        sl.epoch = cur_epoch;
-        sl.key   = key;
-        sl.val   = val;
+        std::atomic_thread_fence(std::memory_order_release);
+        std::atomic_ref<uint32_t>(sl.epoch).store(cur_epoch, std::memory_order_relaxed);
+        sl.key.StoreRelaxed(key);
+        sl.val.StoreRelaxed(val);
         sl.seq.store(s0 + 2u, std::memory_order_release);
     }
 
@@ -142,9 +248,9 @@ public:
         const Slot& sl = slots_[idx & (kSlots - 1u)];
         uint32_t s0 = sl.seq.load(std::memory_order_acquire);
         if (s0 & 1u) return false;
-        uint32_t ep = sl.epoch;
-        KeyT     k  = sl.key;
-        ValueT   v  = sl.val;
+        const uint32_t ep = std::atomic_ref<uint32_t>(sl.epoch).load(std::memory_order_relaxed);
+        const KeyT     k  = sl.key.LoadRelaxed();
+        const ValueT   v  = sl.val.LoadRelaxed();
         std::atomic_thread_fence(std::memory_order_acquire);
         if (sl.seq.load(std::memory_order_relaxed) == s0 && ep == cur_epoch && k == key) {
             out_val = v;
@@ -158,12 +264,13 @@ public:
         Slot& sl = slots_[idx & (kSlots - 1u)];
         uint32_t s0 = sl.seq.load(std::memory_order_relaxed);
         if (s0 & 1u) return;
-        if (!sl.seq.compare_exchange_strong(s0, s0 + 1u, std::memory_order_acquire, std::memory_order_relaxed)) {
+        if (!sl.seq.compare_exchange_strong(s0, s0 + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             return;
         }
-        sl.epoch = cur_epoch;
-        sl.key   = key;
-        sl.val   = val;
+        std::atomic_thread_fence(std::memory_order_release);
+        std::atomic_ref<uint32_t>(sl.epoch).store(cur_epoch, std::memory_order_relaxed);
+        sl.key.StoreRelaxed(key);
+        sl.val.StoreRelaxed(val);
         sl.seq.store(s0 + 2u, std::memory_order_release);
     }
 
@@ -242,7 +349,7 @@ public:
         uint32_t rg = reset_gen_.load(std::memory_order_relaxed);
         while ((rg & 1u) != 0u ||
                !reset_gen_.compare_exchange_weak(rg, rg + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-            _mm_pause();
+            CpuPause();
         }
         for (uint32_t i = 0; i < kTableSize; ++i) {
             slots_[i].store(0ULL, std::memory_order_relaxed);

@@ -31,10 +31,12 @@ public:
     }
 
     void Push(uint32_t shard_idx, uint64_t order_key, const OpT& op) {
+        if (shard_idx >= shards_.size()) return;
         shards_[shard_idx].ops.push_back(KeyedOp<OpT>{order_key, op});
     }
 
     void Push(uint32_t shard_idx, uint64_t order_key, OpT&& op) {
+        if (shard_idx >= shards_.size()) return;
         shards_[shard_idx].ops.push_back(KeyedOp<OpT>{order_key, std::move(op)});
     }
 
@@ -67,7 +69,7 @@ public:
     }
 
 private:
-    struct alignas(64) AlignedShard {
+    struct alignas(128) AlignedShard {
         std::vector<KeyedOp<OpT>> ops;
     };
 
@@ -81,6 +83,7 @@ private:
             for (auto& item : s.ops) {
                 merged_.push_back(std::move(item));
             }
+            s.ops.clear();
         }
         return total;
     }

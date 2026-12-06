@@ -4,6 +4,7 @@
 
 #include "parser_simd_avx2.h"
 #include "algo_cpuid.h"
+#include <cstring>
 
 namespace eu4_parser_simd {
 
@@ -15,6 +16,13 @@ SimdLevel DetectSimdLevel() {
 }
 
 size_t NormalizeCrLfScalar(const uint8_t* src, size_t len, uint8_t* dst, bool& carry_cr) {
+    if (len == 0u || !src || !dst) return 0u;
+    // Guard in-place expansion when dst == src && carry_cr:
+    // output can exceed input index by 1 byte unless src[0] == '\n'.
+    if (dst == src && carry_cr && src[0] != '\n') {
+        std::memmove(dst + 1, src, len);
+        src = dst + 1;
+    }
     size_t out = 0;
     bool prev_cr = carry_cr;
     for (size_t i = 0; i < len; ++i) {
@@ -32,6 +40,7 @@ size_t NormalizeCrLfScalar(const uint8_t* src, size_t len, uint8_t* dst, bool& c
 }
 
 int32_t SkipWhitespaceScalar(const uint8_t* data, int32_t pos, int32_t total, int32_t& out_newlines) {
+    if (!data || pos < 0 || pos >= total) return pos;
     while (pos < total) {
         uint8_t c = data[pos];
         if (c == ' ' || (c >= 0x09 && c <= 0x0D)) {
@@ -45,6 +54,7 @@ int32_t SkipWhitespaceScalar(const uint8_t* data, int32_t pos, int32_t total, in
 }
 
 int32_t ScanQuotedScalar(const uint8_t* data, int32_t pos, int32_t lim, bool reject_non_ascii) {
+    if (!data || pos < 0 || pos >= lim) return pos;
     while (pos < lim) {
         uint8_t c = data[pos];
         if (c == '"' || c == '\\' || c == '\n' || c == 0u) break;
@@ -55,6 +65,7 @@ int32_t ScanQuotedScalar(const uint8_t* data, int32_t pos, int32_t lim, bool rej
 }
 
 int32_t ScanIdentScalar(const uint8_t* data, int32_t pos, int32_t lim, bool reject_non_ascii) {
+    if (!data || pos < 0 || pos >= lim) return pos;
     while (pos < lim) {
         uint8_t c = data[pos];
         if (c == 0u || c == ' ' || (c >= 0x09 && c <= 0x0D) ||

@@ -1,16 +1,13 @@
 #pragma once
+#include "seqlock_ring.h"
 #include "umbra_map.h"
 
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <thread>
 #include <vector>
-#if defined(_MSC_VER)
-#include <intrin.h>
-#elif defined(__x86_64__)
-#include <immintrin.h>
-#endif
 
 namespace eng::algo {
 
@@ -45,9 +42,37 @@ class MsvcStringMapMirror {
         std::vector<Slot> slots;
     };
 
-    std::atomic<const Snapshot*> cur_{nullptr};
-    std::atomic_flag             build_lock_ = ATOMIC_FLAG_INIT;
-    std::vector<const Snapshot*> retired_;
+    struct ReaderGuard {
+        std::atomic<uint32_t>& cnt;
+        bool active = false;
+
+        explicit ReaderGuard(std::atomic<uint32_t>& c) noexcept : cnt(c) {
+            Acquire();
+        }
+        ~ReaderGuard() noexcept {
+            Release();
+        }
+        ReaderGuard(const ReaderGuard&) = delete;
+        ReaderGuard& operator=(const ReaderGuard&) = delete;
+
+        __forceinline void Acquire() noexcept {
+            if (!active) {
+                cnt.fetch_add(1u, std::memory_order_seq_cst);
+                active = true;
+            }
+        }
+        __forceinline void Release() noexcept {
+            if (active) {
+                cnt.fetch_sub(1u, std::memory_order_release);
+                active = false;
+            }
+        }
+    };
+
+    std::atomic<const Snapshot*>      cur_{nullptr};
+    alignas(64) std::atomic<uint32_t> active_readers_{0};
+    alignas(128) std::atomic_flag     build_lock_ = ATOMIC_FLAG_INIT;
+    std::vector<const Snapshot*>      retired_;
 
     __forceinline static uint32_t LoadPrefix4(const char* s, uint32_t len) noexcept {
         if (len >= 4u) {
@@ -63,10 +88,13 @@ class MsvcStringMapMirror {
     }
 
     __forceinline void LockBuild() noexcept {
-        while (build_lock_.test_and_set(std::memory_order_acquire)) {
-#if defined(_M_X64) || defined(__x86_64__)
-            _mm_pause();
-#endif
+        for (;;) {
+            if (!build_lock_.test_and_set(std::memory_order_acquire)) {
+                return;
+            }
+            while (build_lock_.test(std::memory_order_relaxed)) {
+                CpuPause();
+            }
         }
     }
 
@@ -74,11 +102,13 @@ class MsvcStringMapMirror {
         build_lock_.clear(std::memory_order_release);
     }
 
-    const Snapshot* Rebuild(const uint8_t* map_base, uintptr_t head, uint64_t sz) noexcept {
+    const Snapshot* RebuildAndAcquireReader(const uint8_t* map_base, uintptr_t head, uint64_t sz,
+                                            ReaderGuard& guard) noexcept {
         LockBuild();
         const Snapshot* cur = cur_.load(std::memory_order_relaxed);
         const uintptr_t map_u = reinterpret_cast<uintptr_t>(map_base);
         if (cur && cur->map_ptr == map_u && cur->head_ptr == head && cur->map_size == sz) {
+            guard.Acquire();
             UnlockBuild();
             return cur;
         }
@@ -112,9 +142,9 @@ class MsvcStringMapMirror {
         }
 
         uintptr_t node = *reinterpret_cast<const uintptr_t*>(head);
-        uint64_t guard = 0;
+        uint64_t guard_cnt = 0;
         bool ok = true;
-        while (node && node != head && ++guard <= sz + 1ULL) {
+        while (node && node != head && ++guard_cnt <= sz + 1ULL) {
             const auto* nb = reinterpret_cast<const uint8_t*>(node);
             const char* sdata = nullptr;
             uint32_t slen = 0;
@@ -133,7 +163,7 @@ class MsvcStringMapMirror {
             node = *reinterpret_cast<const uintptr_t*>(node);
         }
 
-        if (!ok || node != head || guard != sz) {
+        if (!ok || node != head || guard_cnt != sz) {
             delete snap;
             UnlockBuild();
             return nullptr;
@@ -145,12 +175,28 @@ class MsvcStringMapMirror {
             } catch (...) {
             }
         }
-        cur_.store(snap, std::memory_order_release);
+        cur_.store(snap, std::memory_order_seq_cst);
+
+        // Opportunistically reclaim retired snapshots if no readers are in flight.
+        if (!retired_.empty() && active_readers_.load(std::memory_order_seq_cst) == 0u) {
+            for (const Snapshot* p : retired_) delete p;
+            retired_.clear();
+        }
+
+        guard.Acquire();
         UnlockBuild();
         return snap;
     }
 
 public:
+    MsvcStringMapMirror() = default;
+    MsvcStringMapMirror(const MsvcStringMapMirror&) = delete;
+    MsvcStringMapMirror& operator=(const MsvcStringMapMirror&) = delete;
+
+    ~MsvcStringMapMirror() noexcept {
+        Reset(false);
+    }
+
     __forceinline bool TryFind(const void* map_base_void, const void* std_str_key, void*& out_val) noexcept {
         if (!map_base_void || !std_str_key) return false;
         const auto* map_base = reinterpret_cast<const uint8_t*>(map_base_void);
@@ -163,9 +209,11 @@ public:
         if (!ReadMsvcStdStringView(std_str_key, kdata, klen)) return false;
 
         const uintptr_t map_u = reinterpret_cast<uintptr_t>(map_base);
-        const Snapshot* snap = cur_.load(std::memory_order_acquire);
+        ReaderGuard guard(active_readers_);
+        const Snapshot* snap = cur_.load(std::memory_order_seq_cst);
         if (!snap || snap->map_ptr != map_u || snap->head_ptr != head || snap->map_size != sz) {
-            snap = Rebuild(map_base, head, sz);
+            guard.Release();
+            snap = RebuildAndAcquireReader(map_base, head, sz, guard);
             if (!snap) return false;
         }
 
@@ -194,10 +242,32 @@ public:
             return;
         }
         LockBuild();
-        const Snapshot* cur = cur_.exchange(nullptr, std::memory_order_acq_rel);
-        delete cur;
-        for (const Snapshot* p : retired_) delete p;
-        retired_.clear();
+        const Snapshot* cur = cur_.exchange(nullptr, std::memory_order_seq_cst);
+        if (cur) {
+            try {
+                retired_.push_back(cur);
+                cur = nullptr;
+            } catch (...) {
+                // Keep cur locally so we still reclaim it once readers drain.
+            }
+        }
+        // Bounded drain waiting for in-flight readers to exit TryFind.
+        constexpr uint32_t kPauseSpins = 64u;
+        constexpr uint32_t kMaxSpins   = 65536u;
+        uint32_t spin = 0u;
+        while (active_readers_.load(std::memory_order_seq_cst) != 0u && spin < kMaxSpins) {
+            if (spin < kPauseSpins) {
+                CpuPause();
+            } else {
+                std::this_thread::yield();
+            }
+            ++spin;
+        }
+        if (active_readers_.load(std::memory_order_acquire) == 0u) {
+            delete cur;
+            for (const Snapshot* p : retired_) delete p;
+            retired_.clear();
+        }
         UnlockBuild();
     }
 };

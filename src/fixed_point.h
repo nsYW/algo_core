@@ -1,6 +1,10 @@
 #pragma once
 #include <cstdint>
 #include <limits>
+#include <type_traits>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
 
 namespace eng::fixed {
 
@@ -11,7 +15,7 @@ struct SignedDivMagic {
 };
 
 constexpr SignedDivMagic ComputeSignedDivMagic64(uint64_t d) noexcept {
-    if (d < 2u) return {0, 0, false};
+    if (d < 2u || d > (1ULL << 63)) return {0, 0, false};
     uint64_t nc = ((1ULL << 63) - 1ULL) - ((1ULL << 63) % d);
     uint64_t q1 = (1ULL << 63) / nc;
     uint64_t r1 = (1ULL << 63) - q1 * nc;
@@ -29,8 +33,6 @@ constexpr SignedDivMagic ComputeSignedDivMagic64(uint64_t d) noexcept {
             r1 <<= 1;
         }
         if (r2 + 1ULL >= d - r2) {
-            if (q2 >= 0x7FFFFFFFFFFFFFFFULL) {
-            }
             q2 = (q2 << 1) + 1ULL;
             r2 = (r2 << 1) + 1ULL - d;
         } else {
@@ -50,7 +52,16 @@ constexpr SignedDivMagic ComputeSignedDivMagic64(uint64_t d) noexcept {
 static_assert(ComputeSignedDivMagic64(1000ULL).magic == 0x20C49BA5E353F7CFULL, "GM64 /1000 magic mismatch");
 static_assert(ComputeSignedDivMagic64(1000ULL).shift == 7u, "GM64 /1000 shift mismatch");
 static_assert(!ComputeSignedDivMagic64(1000ULL).add_num, "GM64 /1000 must not need add_num");
+static_assert(ComputeSignedDivMagic64(100000ULL).magic == 0x29F16B11C6D1E109ULL, "GM64 /100000 magic mismatch");
+static_assert(ComputeSignedDivMagic64(100000ULL).shift == 14u, "GM64 /100000 shift mismatch");
+static_assert(!ComputeSignedDivMagic64(100000ULL).add_num, "GM64 /100000 must not need add_num");
+static_assert(ComputeSignedDivMagic64(0ULL).magic == 0ULL, "GM64 /0 must return zero magic");
+static_assert(ComputeSignedDivMagic64((1ULL << 63) + 1ULL).magic == 0ULL, "GM64 >(2^63) must return zero magic");
 
+// Legacy Clausewitz CFixedPoint (1e3) bit-exact helpers:
+// Intentionally mirror native EU4 x64 CFixedPoint / jit_x64.cpp overflow & wrap
+// behavior using UB-free two's-complement unsigned arithmetic for lockstep bit-exactness.
+// For guaranteed mathematically saturating 1e3/1e5 arithmetic, use FixedDomain<Scale, StorageT> below.
 inline int32_t FixedAdd(int32_t a, int32_t b) noexcept {
     int32_t r = static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b));
     if (a > 0) {
@@ -72,8 +83,8 @@ inline int32_t FixedSub(int32_t a, int32_t b) noexcept {
 }
 
 inline int32_t FixedMul(int32_t a, int32_t b) noexcept {
-    int64_t q = (static_cast<int64_t>(a) * static_cast<int64_t>(b)) / 1000LL;
-    int32_t r = static_cast<int32_t>(q);
+    const int64_t q = (static_cast<int64_t>(a) * static_cast<int64_t>(b)) / 1000LL;
+    int32_t r = static_cast<int32_t>(static_cast<uint32_t>(static_cast<uint64_t>(q)));
     if (a > 0) {
         if (b > 0) { if (r < 0) r = 0x7FFFFFFF; }
         else if (b < 0) { if (r > 0) r = static_cast<int32_t>(0x80000000u); }
@@ -85,9 +96,10 @@ inline int32_t FixedMul(int32_t a, int32_t b) noexcept {
 }
 
 inline int32_t FixedDiv(int32_t a, int32_t b) noexcept {
-    int64_t q = (static_cast<int64_t>(a) * 1000LL) / static_cast<int64_t>(b);
-    int32_t r = static_cast<int32_t>(q);
-    if (static_cast<uint32_t>(b + 999) <= 1998u) {
+    if (b == 0) b = 1;
+    const int64_t q = (static_cast<int64_t>(a) * 1000LL) / static_cast<int64_t>(b);
+    int32_t r = static_cast<int32_t>(static_cast<uint32_t>(static_cast<uint64_t>(q)));
+    if (static_cast<uint32_t>(static_cast<uint32_t>(b) + 999u) <= 1998u) {
         if (a > 0) {
             if (b > 0) { if (r < 0) r = 0x7FFFFFFF; }
             else if (b < 0) { if (r > 0) r = static_cast<int32_t>(0x80000000u); }
@@ -102,18 +114,18 @@ inline int32_t FixedDiv(int32_t a, int32_t b) noexcept {
 inline int32_t FixedRound(int32_t lhs, int32_t rhs) noexcept {
     if (rhs > 0) {
         int32_t q = lhs / 1000;
-        int32_t rem = lhs - q * 1000;
-        if (rem != 0 && lhs > 0) q += 1;
-        return q * 1000;
+        const int32_t rem = lhs - q * 1000;
+        if (rem != 0 && lhs > 0) q = static_cast<int32_t>(static_cast<uint32_t>(q) + 1u);
+        return static_cast<int32_t>(static_cast<uint32_t>(q) * 1000u);
     } else if (rhs == 0) {
-        uint32_t u = static_cast<uint32_t>(lhs);
-        int32_t adj = static_cast<int32_t>((lhs >= 0) ? (u + 500u) : (u - 500u));
-        return (adj / 1000) * 1000;
+        const uint32_t u = static_cast<uint32_t>(lhs);
+        const int32_t adj = static_cast<int32_t>((lhs >= 0) ? (u + 500u) : (u - 500u));
+        return static_cast<int32_t>(static_cast<uint32_t>(adj / 1000) * 1000u);
     } else {
         int32_t q = lhs / 1000;
-        int32_t rem = lhs - q * 1000;
-        if (rem != 0 && lhs < 0) q -= 1;
-        return q * 1000;
+        const int32_t rem = lhs - q * 1000;
+        if (rem != 0 && lhs < 0) q = static_cast<int32_t>(static_cast<uint32_t>(q) - 1u);
+        return static_cast<int32_t>(static_cast<uint32_t>(q) * 1000u);
     }
 }
 
@@ -125,16 +137,16 @@ inline int32_t FixedMod(int32_t lhs, int32_t rhs) noexcept {
 
 inline int32_t FixedSqrt(int32_t x) noexcept {
     if (x <= 0) return 0;
-    int64_t g64 = (static_cast<int64_t>(x) * 1000LL) / 2000LL;
+    const int64_t g64 = (static_cast<int64_t>(x) * 1000LL) / 2000LL;
     int32_t g = static_cast<int32_t>(g64);
     if (g > 100000) g = 100000;
     int32_t cur = (g != 0) ? g : x;
-    int32_t tol = static_cast<int32_t>((static_cast<int64_t>(x) * 10LL) / 1000LL);
+    const int32_t tol = static_cast<int32_t>((static_cast<int64_t>(x) * 10LL) / 1000LL);
     for (int iter = 0; iter < 64; ++iter) {
-        int64_t sq = (static_cast<int64_t>(cur) * static_cast<int64_t>(cur)) / 1000LL;
-        int32_t err = static_cast<int32_t>(sq) - x;
-        int32_t denom = static_cast<int32_t>(static_cast<uint32_t>(cur) + static_cast<uint32_t>(cur));
-        int32_t delta = (denom == 0)
+        const int64_t sq = (static_cast<int64_t>(cur) * static_cast<int64_t>(cur)) / 1000LL;
+        const int32_t err = static_cast<int32_t>(static_cast<uint32_t>(static_cast<uint64_t>(sq)) - static_cast<uint32_t>(x));
+        const int32_t denom = static_cast<int32_t>(static_cast<uint32_t>(cur) + static_cast<uint32_t>(cur));
+        const int32_t delta = (denom == 0)
             ? -1
             : static_cast<int32_t>((static_cast<int64_t>(err) * 1000LL) / static_cast<int64_t>(denom));
         cur = static_cast<int32_t>(static_cast<uint32_t>(cur) - static_cast<uint32_t>(delta));
@@ -143,8 +155,148 @@ inline int32_t FixedSqrt(int32_t x) noexcept {
     return cur;
 }
 
+namespace detail {
+
+constexpr uint64_t AbsToU64(int64_t v) noexcept {
+    return (v < 0) ? (0ULL - static_cast<uint64_t>(v)) : static_cast<uint64_t>(v);
+}
+
+// Exact floor((a * b) / d) with saturation to UINT64_MAX on overflow (hi >= d or d == 0).
+constexpr uint64_t MulDivU64Sat(uint64_t a, uint64_t b, uint64_t d) noexcept {
+    if (d == 0ULL) return (std::numeric_limits<uint64_t>::max)();
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+    if (!std::is_constant_evaluated()) {
+        uint64_t hi = 0ULL;
+        const uint64_t lo = _umul128(a, b, &hi);
+        if (hi >= d) return (std::numeric_limits<uint64_t>::max)();
+        if (hi == 0ULL) return lo / d;
+        uint64_t rem = 0ULL;
+        return _udiv128(hi, lo, d, &rem);
+    }
+#endif
+    const uint64_t a_lo = a & 0xFFFFFFFFULL;
+    const uint64_t a_hi = a >> 32;
+    const uint64_t b_lo = b & 0xFFFFFFFFULL;
+    const uint64_t b_hi = b >> 32;
+
+    const uint64_t p0 = a_lo * b_lo;
+    const uint64_t p1 = a_lo * b_hi;
+    const uint64_t p2 = a_hi * b_lo;
+    const uint64_t p3 = a_hi * b_hi;
+
+    const uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
+    const uint64_t lo  = (p0 & 0xFFFFFFFFULL) | (mid << 32);
+    const uint64_t hi  = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+
+    if (hi >= d) return (std::numeric_limits<uint64_t>::max)();
+    if (hi == 0ULL) return lo / d;
+
+    uint64_t rem = hi;
+    uint64_t quo = 0ULL;
+    for (int bit = 63; bit >= 0; --bit) {
+        const uint64_t carry = rem >> 63;
+        rem = (rem << 1) | ((lo >> bit) & 1ULL);
+        quo <<= 1;
+        if (carry != 0ULL || rem >= d) {
+            rem -= d;
+            quo |= 1ULL;
+        }
+    }
+    return quo;
+}
+
+} // namespace detail
+
+// Generic saturating fixed-point domain for Clausewitz/Jomini scales (e.g. 1e3 / 1e5).
+// All arithmetic is signed-overflow-UB-free and clamps to [StorageT::min, StorageT::max].
+template <int64_t kScale, typename StorageT = int64_t>
+struct FixedDomain {
+    static_assert(kScale > 0LL, "FixedDomain kScale must be positive");
+    static_assert(std::is_integral_v<StorageT> && std::is_signed_v<StorageT>,
+                  "FixedDomain StorageT must be a signed integer type");
+
+    using StorageType = StorageT;
+    static constexpr int64_t  Scale   = kScale;
+    static constexpr StorageT kMinVal = (std::numeric_limits<StorageT>::min)();
+    static constexpr StorageT kMaxVal = (std::numeric_limits<StorageT>::max)();
+
+    static constexpr StorageT ClampSignedMagnitude(uint64_t mag, bool neg) noexcept {
+        if (!neg) {
+            const uint64_t max_pos = static_cast<uint64_t>(kMaxVal);
+            if (mag >= max_pos) return kMaxVal;
+            return static_cast<StorageT>(mag);
+        }
+        const uint64_t max_neg = 0ULL - static_cast<uint64_t>(static_cast<int64_t>(kMinVal));
+        if (mag >= max_neg) return kMinVal;
+        return static_cast<StorageT>(static_cast<int64_t>(0ULL - mag));
+    }
+
+    static constexpr StorageT Add(StorageT a, StorageT b) noexcept {
+        if constexpr (sizeof(StorageT) < sizeof(int64_t)) {
+            const int64_t s = static_cast<int64_t>(a) + static_cast<int64_t>(b);
+            if (s > static_cast<int64_t>(kMaxVal)) return kMaxVal;
+            if (s < static_cast<int64_t>(kMinVal)) return kMinVal;
+            return static_cast<StorageT>(s);
+        } else {
+            const uint64_t ur = static_cast<uint64_t>(a) + static_cast<uint64_t>(b);
+            const int64_t  r  = static_cast<int64_t>(ur);
+            if (a > 0 && b > 0 && r < 0)  return kMaxVal;
+            if (a < 0 && b < 0 && r >= 0) return kMinVal;
+            return static_cast<StorageT>(r);
+        }
+    }
+
+    static constexpr StorageT Sub(StorageT a, StorageT b) noexcept {
+        if constexpr (sizeof(StorageT) < sizeof(int64_t)) {
+            const int64_t d = static_cast<int64_t>(a) - static_cast<int64_t>(b);
+            if (d > static_cast<int64_t>(kMaxVal)) return kMaxVal;
+            if (d < static_cast<int64_t>(kMinVal)) return kMinVal;
+            return static_cast<StorageT>(d);
+        } else {
+            const uint64_t ur = static_cast<uint64_t>(a) - static_cast<uint64_t>(b);
+            const int64_t  r  = static_cast<int64_t>(ur);
+            if (a >= 0 && b < 0 && r < 0)  return kMaxVal;
+            if (a < 0 && b > 0 && r >= 0)  return kMinVal;
+            return static_cast<StorageT>(r);
+        }
+    }
+
+    static constexpr StorageT Mul(StorageT a, StorageT b) noexcept {
+        if (a == 0 || b == 0) return 0;
+        const bool neg = (a < 0) != (b < 0);
+        const uint64_t q = detail::MulDivU64Sat(
+            detail::AbsToU64(static_cast<int64_t>(a)),
+            detail::AbsToU64(static_cast<int64_t>(b)),
+            static_cast<uint64_t>(kScale));
+        return ClampSignedMagnitude(q, neg);
+    }
+
+    static constexpr StorageT Div(StorageT a, StorageT b) noexcept {
+        if (b == 0) b = 1;
+        if (a == 0) return 0;
+        const bool neg = (a < 0) != (b < 0);
+        const uint64_t q = detail::MulDivU64Sat(
+            detail::AbsToU64(static_cast<int64_t>(a)),
+            static_cast<uint64_t>(kScale),
+            detail::AbsToU64(static_cast<int64_t>(b)));
+        return ClampSignedMagnitude(q, neg);
+    }
+};
+
+using Fixed1e3    = FixedDomain<1000LL, int32_t>;
+using Fixed1e3I64 = FixedDomain<1000LL, int64_t>;
+using Fixed1e5    = FixedDomain<100000LL, int64_t>;
+
+static_assert(Fixed1e3::Add((std::numeric_limits<int32_t>::min)(), (std::numeric_limits<int32_t>::min)()) == (std::numeric_limits<int32_t>::min)());
+static_assert(Fixed1e3::Sub(0, (std::numeric_limits<int32_t>::min)()) == (std::numeric_limits<int32_t>::max)());
+static_assert(Fixed1e5::Add((std::numeric_limits<int64_t>::min)(), (std::numeric_limits<int64_t>::min)()) == (std::numeric_limits<int64_t>::min)());
+static_assert(Fixed1e5::Sub(0LL, (std::numeric_limits<int64_t>::min)()) == (std::numeric_limits<int64_t>::max)());
+static_assert(Fixed1e5::Mul(250000LL, 300000LL) == 750000LL);
+static_assert(Fixed1e5::Div(750000LL, 250000LL) == 300000LL);
+
 template <uint32_t kFracDigits = 3, uint32_t kMaxIntDigits = 6, typename OutInt = int32_t>
 inline bool FastParseFixedPointAscii(const char* s, OutInt& out_val) noexcept {
+    static_assert(std::is_signed_v<OutInt>, "OutInt must be a signed integer type");
     static_assert(kFracDigits >= 1 && kFracDigits <= 9, "kFracDigits out of range");
     static_assert(kMaxIntDigits + kFracDigits <= 18, "kMaxIntDigits + kFracDigits must not overflow int64_t");
     if (!s || !*s) return false;
