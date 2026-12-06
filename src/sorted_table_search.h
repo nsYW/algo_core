@@ -1,7 +1,7 @@
 #pragma once
 // -----------------------------------------------------------------------------
 // algo_core: Branchless cmov & SIMD-assisted sorted flat-table search primitives.
-// Targets Clausewitz 16-byte-stride { uint32_t key, ... } flat maps (e.g. hoi4+0x05A63D0).
+// Targets Clausewitz 16-byte-stride { uint32_t key, ... } flat maps.
 // -----------------------------------------------------------------------------
 
 #include "var_simd_avx2.h"
@@ -55,10 +55,10 @@ template <size_t Stride = 16>
 [[nodiscard]] inline int32_t FindSortedStride16U32Dispatch(const void* records,
                                                            int32_t count,
                                                            uint32_t needle) noexcept {
-    if (::eu4_var_simd::HasVarSimdAvx2()) {
-        return ::eu4_var_simd::FindSortedStride16U32Avx2(records, count, needle);
+    if (::algo::bitset_simd::HasVarSimdAvx2()) {
+        return ::algo::bitset_simd::FindSortedStride16U32Avx2(records, count, needle);
     }
-    return ::eu4_var_simd::FindSortedStride16U32Scalar(records, count, needle);
+    return ::algo::bitset_simd::FindSortedStride16U32Scalar(records, count, needle);
 }
 
 } // namespace eng::algo

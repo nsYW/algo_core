@@ -6,7 +6,7 @@
 #include <cstring>
 #include <immintrin.h>
 
-namespace eu4_var_simd {
+namespace algo::bitset_simd {
 
 bool ScanU16ArrayAvx2(const uint16_t* beg, const uint16_t* end, uint16_t needle) {
     if (!beg || !end || beg >= end) return false;

@@ -59,7 +59,7 @@ static_assert(ComputeSignedDivMagic64(0ULL).magic == 0ULL, "GM64 /0 must return 
 static_assert(ComputeSignedDivMagic64((1ULL << 63) + 1ULL).magic == 0ULL, "GM64 >(2^63) must return zero magic");
 
 // Legacy Clausewitz CFixedPoint (1e3) bit-exact helpers:
-// Intentionally mirror native EU4 x64 CFixedPoint / jit_x64.cpp overflow & wrap
+// Intentionally mirror native Clausewitz x64 CFixedPoint / jit_x64.cpp overflow & wrap
 // behavior using UB-free two's-complement unsigned arithmetic for lockstep bit-exactness.
 // For guaranteed mathematically saturating 1e3/1e5 arithmetic, use FixedDomain<Scale, StorageT> below.
 inline int32_t FixedAdd(int32_t a, int32_t b) noexcept {

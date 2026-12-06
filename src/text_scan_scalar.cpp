@@ -6,7 +6,7 @@
 #include "algo_cpuid.h"
 #include <cstring>
 
-namespace eu4_parser_simd {
+namespace algo::text_simd {
 
 SimdLevel DetectSimdLevel() {
     const auto& f = eng::algo::GetSimdCaps();

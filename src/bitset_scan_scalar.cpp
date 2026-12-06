@@ -6,7 +6,7 @@
 #include "sorted_table_search.h"
 #include "algo_cpuid.h"
 
-namespace eu4_var_simd {
+namespace algo::bitset_simd {
 
 bool HasVarSimdAvx2() {
     return eng::algo::GetSimdCaps().has_avx2_full;

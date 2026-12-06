@@ -7,7 +7,7 @@
 #include <immintrin.h>
 #include <intrin.h>
 
-namespace eu4_parser_simd {
+namespace algo::text_simd {
 
 int32_t SkipWhitespaceAvx2(const uint8_t* data, int32_t pos, int32_t total, int32_t& out_newlines) {
     if (!data || pos < 0 || pos >= total) return pos;

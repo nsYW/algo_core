@@ -116,18 +116,18 @@ public:
     uint32_t QueryBatch(const Bitset256& state, uint32_t* out_matched_ids) const noexcept {
         if (reqs_.empty()) return 0u;
         const uint64_t* packed = reinterpret_cast<const uint64_t*>(reqs_.data());
-        if (::eu4_var_simd::HasVarSimdAvx2()) {
-            return ::eu4_var_simd::QueryBitset256SoaBatchAvx2(
+        if (::algo::bitset_simd::HasVarSimdAvx2()) {
+            return ::algo::bitset_simd::QueryBitset256SoaBatchAvx2(
                 state.w, packed, item_ids_.data(), reqs_.size(), out_matched_ids);
         }
-        return ::eu4_var_simd::QueryBitset256SoaBatchScalar(
+        return ::algo::bitset_simd::QueryBitset256SoaBatchScalar(
             state.w, packed, item_ids_.data(), reqs_.size(), out_matched_ids);
     }
 
     template <typename EmitFn>
     uint32_t Query(const Bitset256& state, EmitFn&& on_match) const {
         if (reqs_.empty()) return 0u;
-        const bool use_avx2 = ::eu4_var_simd::HasVarSimdAvx2();
+        const bool use_avx2 = ::algo::bitset_simd::HasVarSimdAvx2();
         constexpr size_t kChunk = 256u;
         uint32_t buf[kChunk];
         uint32_t total = 0u;
@@ -136,8 +136,8 @@ public:
             const size_t len = (n - off < kChunk) ? (n - off) : kChunk;
             const uint64_t* packed = reinterpret_cast<const uint64_t*>(reqs_.data() + off);
             const uint32_t cnt = use_avx2
-                ? ::eu4_var_simd::QueryBitset256SoaBatchAvx2(state.w, packed, item_ids_.data() + off, len, buf)
-                : ::eu4_var_simd::QueryBitset256SoaBatchScalar(state.w, packed, item_ids_.data() + off, len, buf);
+                ? ::algo::bitset_simd::QueryBitset256SoaBatchAvx2(state.w, packed, item_ids_.data() + off, len, buf)
+                : ::algo::bitset_simd::QueryBitset256SoaBatchScalar(state.w, packed, item_ids_.data() + off, len, buf);
             for (uint32_t k = 0u; k < cnt; ++k) {
                 on_match(buf[k]);
             }

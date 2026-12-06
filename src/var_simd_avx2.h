@@ -2,7 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace eu4_var_simd {
+namespace algo::bitset_simd {
 
 bool HasVarSimdAvx2();
 
@@ -41,5 +41,5 @@ uint32_t Mt19937NextClausewitzScalar(int32_t state[624], int32_t* idx);
 }
 
 namespace eng::algo {
-namespace bitset_simd = ::eu4_var_simd;
+namespace bitset_simd = ::algo::bitset_simd;
 }

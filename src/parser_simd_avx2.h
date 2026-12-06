@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <cstddef>
 
-namespace eu4_parser_simd {
+namespace algo::text_simd {
 
 enum class SimdLevel : uint8_t {
     Scalar = 0,
@@ -45,5 +45,5 @@ int32_t ScanIdentScalar(const uint8_t* data, int32_t pos, int32_t lim, bool reje
 }
 
 namespace eng::algo {
-namespace text_simd = ::eu4_parser_simd;
+namespace text_simd = ::algo::text_simd;
 }
