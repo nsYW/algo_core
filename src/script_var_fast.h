@@ -1,9 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Zero-allocation script variable formatting, MSVC std::unordered_map
-// & std::string read/write primitives, and unaligned baseline SSE2 pair/pointer scans.
-// Strictly header-only C++20, Win7-safe, baseline x86-64 SSE2, 100% deterministic.
-// -----------------------------------------------------------------------------
 
 #include "robin_hood_flat.h"
 
@@ -14,7 +9,6 @@
 
 namespace algo {
 
-// Exact decimal formatting for signed 32-bit integer (handles INT32_MIN safely, 0 heap allocs).
 [[nodiscard]] ALGO_CORE_FORCEINLINE size_t FormatInt32Decimal(char* dst, int32_t val) noexcept {
     char tmp[16];
     uint32_t u = (val < 0) ? (0u - static_cast<uint32_t>(val)) : static_cast<uint32_t>(val);
@@ -31,7 +25,6 @@ namespace algo {
     return out;
 }
 
-// Exact decimal formatting for unsigned 32-bit integer (matches MSVC uint32_to_string, 0 heap allocs).
 [[nodiscard]] ALGO_CORE_FORCEINLINE size_t FormatUInt32Decimal(char* dst, uint32_t u) noexcept {
     char tmp[16];
     size_t n = 0u;
@@ -46,7 +39,6 @@ namespace algo {
     return out;
 }
 
-// Copies src[0..len) into dst while converting ASCII 'A'..'Z' to 'a'..'z' (matches Clausewitz ToLower).
 ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __restrict src, size_t len) noexcept {
     for (size_t i = 0u; i < len; ++i) {
         const uint8_t c = static_cast<uint8_t>(src[i]);
@@ -54,13 +46,8 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     }
 }
 
-// Read-only probe of MSVC std::unordered_map<std::string, T> with FNV-1a 32-bit hash:
-//   umap+0x08: _List._Myhead (end sentinel)
-//   umap+0x18: _Vec._Myfirst (array of {_Last, _First} 16-byte bucket pairs)
-//   umap+0x30: _Mask (power-of-two - 1)
-//   node+0x08: _Next
-//   node+0x10: std::string key (size at +0x20, cap at +0x28)
-// Returns matching node pointer or nullptr. Zero allocations, 100% read-only.
+// MSVC x64 unordered_map<string, T> ABI: [+0x08] _Myhead, [+0x18] _Vec._Myfirst, [+0x30] _Mask;
+// node [+0x08] _Next, [+0x10] std::string key (size +0x20, cap +0x28).
 [[nodiscard]] ALGO_CORE_FORCEINLINE const uint8_t* MsvcUnorderedMapFindFnv1a(
     const uint8_t* umap, const char* key_ptr, uint64_t key_len) noexcept {
     if (!umap || (key_len > 0ULL && !key_ptr)) return nullptr;
@@ -91,9 +78,7 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     }
 }
 
-// Single-shot MSVC x64 std::string constructor into uninitialized storage (out_std_str, 32 bytes).
-// Handles SSO (<= 15B) with 0 allocations, and small heap (16..3999B, strictly below MSVC's
-// 0x1000 _Big_allocation_threshold) with 1 op_new call. Returns false if len >= 4000 or op_new is null.
+// Constructs MSVC x64 std::string in-place; rejects len >= 4000 to stay below _Big_allocation_threshold (0x1000).
 [[nodiscard]] ALGO_CORE_FORCEINLINE bool ConstructMsvcStringFast(
     uint8_t* out_std_str,
     const char* src,

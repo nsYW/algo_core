@@ -1,10 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Exact widened-integer interval bound pruner & bound accumulator.
-// Part of the GPL-3.0 algo_core SDK.
-// Strictly header-only C++20, Win7-safe, baseline x86-64 safe,
-// 100% deterministic & multiplayer-safe, zero floating-point drift, zero UB.
-// -----------------------------------------------------------------------------
 
 #include <cstdint>
 #include <limits>
@@ -22,12 +16,7 @@
 
 namespace algo {
 
-// -----------------------------------------------------------------------------
-// WideInt128
-// Portable, UB-free, constexpr 128-bit signed integer value represented as
-// `hi * 2^64 + lo` (with `lo` in [0, 2^64 - 1]). Eliminates all int64_t
-// addition overflow/wraparound hazards when comparing `a + b` against `t`.
-// -----------------------------------------------------------------------------
+// Exact 128-bit signed value `hi * 2^64 + lo` (lo in [0, 2^64 - 1]) avoiding int64_t overflow.
 struct WideInt128 {
     int64_t  hi = 0;
     uint64_t lo = 0u;
@@ -115,9 +104,6 @@ struct WideInt128 {
     return (a.hi > b.hi) || (a.hi == b.hi && a.lo >= b.lo);
 }
 
-// -----------------------------------------------------------------------------
-// PruneDecision & BoundInterval
-// -----------------------------------------------------------------------------
 enum class PruneDecision : uint8_t {
     AcceptExact  = 0u,
     RejectExact  = 1u,
@@ -153,12 +139,7 @@ struct BoundInterval {
     }
 };
 
-// -----------------------------------------------------------------------------
-// BoundAccumulator
-// Safely composes multiple additive [min, max] interval terms in exact 128-bit
-// signed arithmetic so intermediate excursions past INT64_MAX/INT64_MIN never
-// wrap or lose precision.
-// -----------------------------------------------------------------------------
+// Composes additive [min, max] intervals in exact 128-bit signed arithmetic.
 class BoundAccumulator {
     WideInt128 min_sum_{0, 0u};
     WideInt128 max_sum_{0, 0u};
@@ -226,11 +207,7 @@ public:
         return max_sum_;
     }
 
-    // Returns the accumulated interval clamped safely to [INT64_MIN, INT64_MAX]
-    // when it intersects [INT64_MIN, INT64_MAX], or BoundInterval::Invalid() if
-    // an invalid term / 128-bit overflow occurred OR the accumulated range is
-    // completely disjoint from int64_t (forcing NeedFullEval instead of
-    // fabricating a clamped point interval).
+    // Returns Invalid() if overflowed or disjoint from [INT64_MIN, INT64_MAX] (forces NeedFullEval).
     [[nodiscard]] ALGO_CORE_FORCEINLINE constexpr BoundInterval interval() const noexcept {
         if (!valid_ ||
             min_sum_ > WideInt128::FromInt64((std::numeric_limits<int64_t>::max)()) ||
@@ -241,18 +218,6 @@ public:
     }
 };
 
-// -----------------------------------------------------------------------------
-// IntervalBoundPruner
-//
-// Exact integer/fixed-point bound pruner for additive scoring functions:
-//   S = cheap_score + expensive_score
-// where `expensive_score` is proven to lie in the closed interval
-// `[exp_bounds.min_delta, exp_bounds.max_delta]`.
-//
-// All comparisons are evaluated in exact 128-bit mathematical integer
-// arithmetic (zero overflow, zero floating-point drift). If `exp_bounds` is
-// inverted (`min_delta > max_delta`), evaluation fails safe to `NeedFullEval`.
-// -----------------------------------------------------------------------------
 struct IntervalBoundPrunerStats {
     uint64_t pruned_accept     = 0u;
     uint64_t pruned_reject     = 0u;
@@ -274,7 +239,6 @@ public:
         stats_ = Stats{};
     }
 
-    // S >= threshold
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr PruneDecision evaluate_ge(
         int64_t cheap_score, BoundInterval exp_bounds, int64_t threshold) noexcept {
         if (!exp_bounds.is_valid()) {
@@ -290,7 +254,6 @@ public:
         return PruneDecision::NeedFullEval;
     }
 
-    // S > threshold
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr PruneDecision evaluate_gt(
         int64_t cheap_score, BoundInterval exp_bounds, int64_t threshold) noexcept {
         if (!exp_bounds.is_valid()) {
@@ -306,7 +269,6 @@ public:
         return PruneDecision::NeedFullEval;
     }
 
-    // S <= threshold
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr PruneDecision evaluate_le(
         int64_t cheap_score, BoundInterval exp_bounds, int64_t threshold) noexcept {
         if (!exp_bounds.is_valid()) {
@@ -322,7 +284,6 @@ public:
         return PruneDecision::NeedFullEval;
     }
 
-    // S < threshold
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr PruneDecision evaluate_lt(
         int64_t cheap_score, BoundInterval exp_bounds, int64_t threshold) noexcept {
         if (!exp_bounds.is_valid()) {
@@ -419,10 +380,7 @@ public:
         return WideInt128::Add(cheap_score, exact_exp) < WideInt128::FromInt64(threshold);
     }
 
-    // Double-blind audit verifiers: ALWAYS execute `full_eval_fn()`, record
-    // pruning telemetry, verify both interval containment and bit-for-bit
-    // decision equivalence against the exact widened sum, increment
-    // `stats_.verify_mismatches` on any violation, and return the exact result.
+    // Audit verifier: always runs full_eval_fn() and checks interval containment + decision equivalence.
     template <typename FullEvalFn>
     [[nodiscard]] bool decide_ge_verified(
         int64_t cheap_score, BoundInterval exp_bounds, int64_t threshold,
@@ -505,7 +463,6 @@ private:
     }
 };
 
-// Compile-time sanity checks on extreme int64_t boundaries.
 static_assert(
     IntervalBoundPruner::evaluate_ge(
         (std::numeric_limits<int64_t>::max)(), BoundInterval{1, 10},

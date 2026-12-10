@@ -1,9 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Per-thread MRU O(1) hash index for append-only Clausewitz
-// 40-byte CHashedString lookup tables ({std::string(32B), uint32_t hash, pad}).
-// Header-only C++20, zero locks, baseline x86-64, 100% deterministic first-match.
-// -----------------------------------------------------------------------------
 
 #include "robin_hood_flat.h"
 

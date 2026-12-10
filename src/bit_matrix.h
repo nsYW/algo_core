@@ -1,8 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: BitMatrix — compact L1-resident N x M bitset matrix with epoch stamping.
-// Ideal for country diplomacy matrices (IsAtWar/HasAccess) and per-empire passability.
-// -----------------------------------------------------------------------------
 
 #include <cstddef>
 #include <cstdint>

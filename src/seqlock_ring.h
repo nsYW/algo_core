@@ -278,6 +278,192 @@ private:
     Slot slots_[kSlots]{};
 };
 
+// 2-way set-associative seqlock cache with 1-bit clock/LRU victim toggle.
+// Enforces full writer atomic_thread_fence(acq_rel) after odd-seq publish and
+// dual reader acquire fences (after s0 load and before s1 validation).
+// Zero alignas(16+) on value structs so it is safe on stack, TLS, static, or heap.
+template <typename KeyT,
+          typename ValueT,
+          uint32_t kSets,
+          typename HashFn = SplitMix64Hasher>
+class SeqlockSet2Way {
+public:
+    static_assert(kSets >= 1u && (kSets & (kSets - 1u)) == 0u, "kSets must be a power of two");
+    static_assert(std::is_trivially_copyable_v<KeyT>, "KeyT must be trivially copyable");
+    static_assert(std::is_trivially_copyable_v<ValueT>, "ValueT must be trivially copyable");
+
+    static constexpr uint32_t kSetMask = kSets - 1u;
+
+    struct Way {
+        std::atomic<uint32_t>         seq{0};
+        mutable uint32_t              epoch{0};
+        detail::AtomicWordBox<KeyT>   key{};
+        detail::AtomicWordBox<ValueT> val{};
+    };
+
+    struct Set {
+        Way                   ways[2]{};
+        std::atomic<uint32_t> victim_bit{0};
+    };
+
+    // Wait-free single-shot lookup across both ways (read-only; zero MESI dirtying).
+    // Epoch 0 is reserved for uninitialized entries.
+    __forceinline bool TryLookupOnce(uint32_t cur_epoch, const KeyT& key, ValueT& out_val) const noexcept {
+        if (cur_epoch == 0u) return false;
+        const Set& st = sets_[HashFn::Hash(key) & kSetMask];
+        return TryReadWayOnce(st.ways[0], cur_epoch, key, out_val) ||
+               TryReadWayOnce(st.ways[1], cur_epoch, key, out_val);
+    }
+
+    __forceinline bool TryLookupIndexed(uint32_t set_idx, uint32_t cur_epoch, const KeyT& key, ValueT& out_val) const noexcept {
+        if (cur_epoch == 0u) return false;
+        const Set& st = sets_[set_idx & kSetMask];
+        return TryReadWayOnce(st.ways[0], cur_epoch, key, out_val) ||
+               TryReadWayOnce(st.ways[1], cur_epoch, key, out_val);
+    }
+
+    bool Lookup(uint32_t cur_epoch, const KeyT& key, ValueT& out_val) const noexcept {
+        if (cur_epoch == 0u) return false;
+        const Set& st = sets_[HashFn::Hash(key) & kSetMask];
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            bool saw_busy = false;
+            for (uint32_t w = 0u; w < 2u; ++w) {
+                const Way& way = st.ways[w];
+                const uint32_t s0 = way.seq.load(std::memory_order_acquire);
+                if ((s0 & 1u) != 0u) {
+                    saw_busy = true;
+                    continue;
+                }
+                std::atomic_thread_fence(std::memory_order_acquire);
+                const uint32_t ep = std::atomic_ref<uint32_t>(way.epoch).load(std::memory_order_relaxed);
+                const KeyT     k  = way.key.LoadRelaxed();
+                const ValueT   v  = way.val.LoadRelaxed();
+                std::atomic_thread_fence(std::memory_order_acquire);
+                const uint32_t s1 = way.seq.load(std::memory_order_relaxed);
+                if (s0 != s1) {
+                    saw_busy = true;
+                    continue;
+                }
+                if (ep == cur_epoch && k == key) {
+                    out_val = v;
+                    return true;
+                }
+            }
+            if (!saw_busy) return false;
+            CpuPause();
+        }
+        return false;
+    }
+
+    void Store(uint32_t cur_epoch, const KeyT& key, const ValueT& val) noexcept {
+        if (cur_epoch == 0u) return;
+        StoreIndexed(HashFn::Hash(key), cur_epoch, key, val);
+    }
+
+    void StoreIndexed(uint32_t set_idx, uint32_t cur_epoch, const KeyT& key, const ValueT& val) noexcept {
+        if (cur_epoch == 0u) return;
+        Set& st = sets_[set_idx & kSetMask];
+
+        // 1) Prefer updating an existing live way for the same key or claiming a stale/empty way.
+        uint32_t target = 2u;
+        uint32_t stale_way = 2u;
+        for (uint32_t w = 0u; w < 2u; ++w) {
+            const Way& way = st.ways[w];
+            const uint32_t s0 = way.seq.load(std::memory_order_acquire);
+            if ((s0 & 1u) != 0u) continue;
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint32_t ep = std::atomic_ref<uint32_t>(way.epoch).load(std::memory_order_relaxed);
+            const KeyT     k  = way.key.LoadRelaxed();
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (way.seq.load(std::memory_order_relaxed) != s0) continue;
+            if (ep == cur_epoch && k == key) {
+                target = w;
+                break;
+            }
+            if (ep != cur_epoch && stale_way == 2u) {
+                stale_way = w;
+            }
+        }
+
+        if (target < 2u) {
+            if (TryWriteWay(st.ways[target], cur_epoch, key, val)) {
+                st.victim_bit.store(target ^ 1u, std::memory_order_relaxed);
+            }
+            return;
+        }
+        if (stale_way < 2u) {
+            if (TryWriteWay(st.ways[stale_way], cur_epoch, key, val)) {
+                st.victim_bit.store(stale_way ^ 1u, std::memory_order_relaxed);
+                return;
+            }
+        }
+
+        // 2) Both ways live: toggle 1-bit clock/LRU victim selector and evict victim way.
+        const uint32_t vic = st.victim_bit.fetch_xor(1u, std::memory_order_relaxed) & 1u;
+        if (!TryWriteWay(st.ways[vic], cur_epoch, key, val)) {
+            (void)TryWriteWay(st.ways[vic ^ 1u], cur_epoch, key, val);
+        }
+    }
+
+    void Clear() noexcept {
+        for (uint32_t i = 0u; i < kSets; ++i) {
+            Set& st = sets_[i];
+            for (uint32_t w = 0u; w < 2u; ++w) {
+                Way& way = st.ways[w];
+                uint32_t s0 = way.seq.load(std::memory_order_relaxed);
+                while ((s0 & 1u) != 0u ||
+                       !way.seq.compare_exchange_weak(s0, s0 + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                    CpuPause();
+                }
+                std::atomic_thread_fence(std::memory_order_acq_rel);
+                std::atomic_ref<uint32_t>(way.epoch).store(0u, std::memory_order_relaxed);
+                std::atomic_thread_fence(std::memory_order_release);
+                way.seq.store(s0 + 2u, std::memory_order_release);
+            }
+            st.victim_bit.store(0u, std::memory_order_relaxed);
+        }
+    }
+
+private:
+    __forceinline static bool TryReadWayOnce(const Way& way,
+                                             uint32_t cur_epoch,
+                                             const KeyT& key,
+                                             ValueT& out_val) noexcept {
+        const uint32_t s0 = way.seq.load(std::memory_order_acquire);
+        if ((s0 & 1u) != 0u) return false;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint32_t ep = std::atomic_ref<uint32_t>(way.epoch).load(std::memory_order_relaxed);
+        const KeyT     k  = way.key.LoadRelaxed();
+        const ValueT   v  = way.val.LoadRelaxed();
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (way.seq.load(std::memory_order_relaxed) == s0 && ep == cur_epoch && k == key) {
+            out_val = v;
+            return true;
+        }
+        return false;
+    }
+
+    __forceinline static bool TryWriteWay(Way& way,
+                                          uint32_t cur_epoch,
+                                          const KeyT& key,
+                                          const ValueT& val) noexcept {
+        uint32_t s0 = way.seq.load(std::memory_order_relaxed);
+        if ((s0 & 1u) != 0u) return false;
+        if (!way.seq.compare_exchange_strong(s0, s0 + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            return false;
+        }
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        std::atomic_ref<uint32_t>(way.epoch).store(cur_epoch, std::memory_order_relaxed);
+        way.key.StoreRelaxed(key);
+        way.val.StoreRelaxed(val);
+        std::atomic_thread_fence(std::memory_order_release);
+        way.seq.store(s0 + 2u, std::memory_order_release);
+        return true;
+    }
+
+    Set sets_[kSets]{};
+};
+
 // Wait-free single-word 64-bit atomic cache mapping (epoch, key_bits) -> 1-bit value.
 // Bit layout of each 64-bit entry:
 //   [63 .. 60]         : 4-bit reset generation salt (prevents stale stores across Reset())

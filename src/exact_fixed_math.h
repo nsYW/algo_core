@@ -1,10 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Bit-exact fixed-point division, exact integer sqrt, baseline SSE2
-// int32 array scanners, and branchless strided lower_bound.
-// Strictly header-only C++20, Win7-safe, baseline x86-64 / SSE2 safe,
-// 100% deterministic, zero AVX2 requirement.
-// -----------------------------------------------------------------------------
 
 #include "fast_primitives.h"
 
@@ -30,16 +24,10 @@
 
 namespace algo {
 
-// 100% bit-exact floor(sqrt(x)) for all uint32_t / uint64_t (re-exported from fast_primitives.h).
 using ::eng::algo::ExactISqrt32;
 using ::eng::algo::ExactISqrt64;
 
-// -----------------------------------------------------------------------------
-// FixedDiv100kExact(int64_t num)
-// 100% bit-exact 0-IDIV signed division by 100000 across the full int64_t range
-// [INT64_MIN, INT64_MAX], matching `num / 100000LL` bit-for-bit.
-// Granlund-Montgomery signed magic: M = 0x29F16B11C6D1E109, shift = 14, add = 0.
-// -----------------------------------------------------------------------------
+// Bit-exact signed division by 100000 across [INT64_MIN, INT64_MAX] (Granlund-Montgomery M=0x29F16B11C6D1E109, shift=14).
 [[nodiscard]] ALGO_CORE_FORCEINLINE int64_t FixedDiv100kExact(int64_t num) noexcept {
 #if defined(_MSC_VER) && defined(_M_X64)
     const int64_t hi = __mulh(num, 0x29F16B11C6D1E109LL);
@@ -55,11 +43,6 @@ using ::eng::algo::ExactISqrt64;
 #endif
 }
 
-// -----------------------------------------------------------------------------
-// SimdFindInt32_SSE2(data, n, target)
-// 8-wide unrolled unaligned SSE2 linear scan for int32_t.
-// Returns the first matching index in [0, n), or -1 if absent.
-// -----------------------------------------------------------------------------
 [[nodiscard]] ALGO_CORE_FORCEINLINE int32_t SimdFindInt32_SSE2(
     const int32_t* data, int32_t n, int32_t target) noexcept {
     if (!data || n <= 0) {
@@ -115,10 +98,6 @@ using ::eng::algo::ExactISqrt64;
     return -1;
 }
 
-// -----------------------------------------------------------------------------
-// SimdAnyOf3Int32_SSE2(data, n, a, b, c)
-// Single-pass 4-wide unaligned SSE2 membership check for 3 int32_t keys at once.
-// -----------------------------------------------------------------------------
 [[nodiscard]] ALGO_CORE_FORCEINLINE bool SimdAnyOf3Int32_SSE2(
     const int32_t* data, int32_t n, int32_t a, int32_t b, int32_t c) noexcept {
     if (!data || n <= 0) {
@@ -148,13 +127,7 @@ using ::eng::algo::ExactISqrt64;
     return false;
 }
 
-// -----------------------------------------------------------------------------
-// LowerBoundStridedInt32(base, count, stride, key_off, key)
-// Branchless CMOV lower_bound over sorted strided structs holding a signed
-// int32_t key at byte offset `key_off` within each `stride`-byte element.
-// Returns index in [0, count] of the first element with elem.key >= key
-// (or 0 if !base || count <= 0).
-// -----------------------------------------------------------------------------
+// Branchless lower_bound on sorted strided records with int32_t key at byte offset `key_off`.
 [[nodiscard]] ALGO_CORE_FORCEINLINE int32_t LowerBoundStridedInt32(
     const uint8_t* base, int32_t count, size_t stride, size_t key_off, int32_t key) noexcept {
     if (!base || count <= 0) {

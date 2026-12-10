@@ -1,11 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Deterministic epoch-stamped path/distance memoization cache and
-// exact integer / fixed-point Euclidean grid distance accelerator.
-// Part of the GPL-3.0 algo_core SDK.
-// Strictly header-only C++20, Win7-safe, baseline x86-64 safe,
-// 100% deterministic & multiplayer-safe, zero heap allocation in hot paths.
-// -----------------------------------------------------------------------------
 
 #include <bit>
 #include <concepts>
@@ -28,11 +21,6 @@
 
 namespace algo {
 
-// -----------------------------------------------------------------------------
-// DefaultPathMemoHasher<KeyT>
-// Deterministic, stdlib-independent 64-bit mixer for integral, enum, pointer,
-// and padding-free trivially-copyable POD keys.
-// -----------------------------------------------------------------------------
 template <typename KeyT>
 struct DefaultPathMemoHasher {
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr uint64_t Mix64(uint64_t x) noexcept {
@@ -96,13 +84,7 @@ struct PathMemoCacheStats {
     uint64_t verify_mismatches = 0u;
 };
 
-// -----------------------------------------------------------------------------
-// PathMemoCache<KeyT, ValT, Capacity, EpochT, Hasher>
-//
-// Zero-heap fixed power-of-2 direct-mapped memoization table with O(1) epoch
-// invalidation (clearing the table cleanly on EpochT wraparound to 0) and a
-// built-in double-blind equivalence verifier (`lookup_or_compute_verified`).
-// -----------------------------------------------------------------------------
+// Fixed power-of-2 direct-mapped memo cache with O(1) epoch invalidation (clears on wrap to 0).
 template <
     typename KeyT,
     typename ValT,
@@ -207,7 +189,6 @@ public:
         stats_ = Stats{};
     }
 
-    // O(1) global invalidation. Clears the table on wraparound to 0 and restarts at epoch 1.
     ALGO_CORE_FORCEINLINE void bump_epoch() noexcept(kNothrowClear) {
         ++stats_.invalidations;
         epoch_ = static_cast<EpochT>(epoch_ + static_cast<EpochT>(1u));
@@ -217,7 +198,6 @@ public:
         }
     }
 
-    // O(1) targeted invalidation for a single key.
     ALGO_CORE_FORCEINLINE bool invalidate_key(
         const KeyT& key) noexcept(kNothrowHash && kNothrowKeyEq) {
         Slot& slot = slots_[slot_index(key)];
@@ -230,14 +210,12 @@ public:
         return false;
     }
 
-    // Clears all table slots and resets epoch to 1. Preserves accumulated Stats.
     void clear() noexcept(kNothrowClear) {
         clear_table_only();
         epoch_ = static_cast<EpochT>(1u);
         ++stats_.invalidations;
     }
 
-    // Non-mutating lookup; returns true and populates `out` on hit.
     [[nodiscard]] ALGO_CORE_FORCEINLINE bool try_get(
         const KeyT& key, ValT& out) noexcept(kNothrowHash && kNothrowKeyEq &&
                                              std::is_nothrow_copy_assignable_v<ValT>) {
@@ -250,7 +228,6 @@ public:
         return false;
     }
 
-    // Explicit insert/overwrite for the current epoch.
     ALGO_CORE_FORCEINLINE void put(
         const KeyT& key, const ValT& value) noexcept(kNothrowHash && kNothrowKeyEq &&
                                                      kNothrowStore) {
@@ -261,7 +238,6 @@ public:
         store_slot(slot, key, value);
     }
 
-    // Fast memoized lookup: computes and caches `compute_fn` only on miss.
     template <typename ComputeFn>
     [[nodiscard]] ALGO_CORE_FORCEINLINE ValT lookup_or_compute(
         const KeyT& key, ComputeFn&& compute_fn) {
@@ -279,10 +255,7 @@ public:
         return computed;
     }
 
-    // Double-blind equivalence verifier for CI / debug audits:
-    // Computes the reference value on every call, checks any cached hit for
-    // bit-exact equality, increments `stats_.verify_mismatches` and repairs the
-    // slot on any stale/unequal entry, and always returns the reference value.
+    // Audit verifier: computes reference value every call and repairs/counts mismatches.
     template <typename ComputeFn, typename EqFn = DefaultPathMemoEqual<ValT>>
     [[nodiscard]] ValT lookup_or_compute_verified(
         const KeyT& key, ComputeFn&& compute_fn, EqFn&& eq = EqFn{}) {
@@ -307,17 +280,7 @@ public:
     }
 };
 
-// -----------------------------------------------------------------------------
-// ExactGridDistance
-//
-// 100% cross-CPU / cross-compiler deterministic integer distance primitives:
-// - Zero floating-point arithmetic, zero `std::sqrt` rounding variance.
-// - Overflow-safe 64-bit squared distance (`dist_sq_i64`).
-// - Bit-exact 64-bit integer square root (`isqrt64`) across all `uint64_t`.
-// - Exact fixed-point 1e3 Euclidean distance (`dist_fixed_1e3`) scaled by 1000
-//   using a single `isqrt64(1000000 * dist_sq)` on the hot path and an exact
-//   widened 128-bit integer square root fallback for extreme coordinates.
-// -----------------------------------------------------------------------------
+// Pure-integer deterministic Euclidean distance primitives (zero float rounding variance).
 struct ExactGridDistance {
     struct WideUint128 {
         uint64_t hi = 0u;
@@ -362,7 +325,6 @@ struct ExactGridDistance {
         }
     };
 
-    // Unsigned magnitude |a - b| with zero signed-overflow UB across [INT64_MIN, INT64_MAX].
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr uint64_t abs_diff_i64(
         int64_t a, int64_t b) noexcept {
         return (a >= b)
@@ -370,8 +332,6 @@ struct ExactGridDistance {
             : (static_cast<uint64_t>(b) - static_cast<uint64_t>(a));
     }
 
-    // Overflow-safe 64-bit squared Euclidean distance; saturates to UINT64_MAX if
-    // (x1 - x2)^2 + (y1 - y2)^2 exceeds UINT64_MAX.
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr uint64_t dist_sq_i64(
         int64_t x1, int64_t y1, int64_t x2, int64_t y2) noexcept {
         const uint64_t dx = abs_diff_i64(x1, x2);
@@ -387,8 +347,6 @@ struct ExactGridDistance {
         return dx2 + dy2;
     }
 
-    // Bit-exact integer floor(sqrt(n)) across the entire uint64_t range [0, UINT64_MAX].
-    // Zero floating-point instructions; identical across x86, ARM, MSVC, GCC, and Clang.
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr uint64_t isqrt64(uint64_t n) noexcept {
         if (n < 2u) {
             return n;
@@ -409,7 +367,6 @@ struct ExactGridDistance {
         return res;
     }
 
-    // Bit-exact integer floor(sqrt(n)) for any 128-bit unsigned integer.
     [[nodiscard]] static constexpr uint64_t isqrt128(WideUint128 n) noexcept {
         if (n.hi == 0u) {
             return isqrt64(n.lo);
@@ -424,8 +381,6 @@ struct ExactGridDistance {
         return res;
     }
 
-    // Exact integer floor(sqrt((x1 - x2)^2 + (y1 - y2)^2)), saturating to UINT64_MAX
-    // only if the true distance exceeds UINT64_MAX.
     [[nodiscard]] static constexpr uint64_t dist_i64(
         int64_t x1, int64_t y1, int64_t x2, int64_t y2) noexcept {
         const uint64_t dx = abs_diff_i64(x1, x2);
@@ -444,10 +399,7 @@ struct ExactGridDistance {
         return isqrt128(sum);
     }
 
-    // Deterministic fixed-point Euclidean distance scaled by 1000:
-    // exact floor(1000 * sqrt((x1 - x2)^2 + (y1 - y2)^2)), clamped to INT64_MAX.
-    // Hot path uses a single `isqrt64(1000000 * dist_sq)`; extreme coordinates fall
-    // back seamlessly to exact widened 128-bit integer square root.
+    // Exact floor(1000 * sqrt(dx^2 + dy^2)), clamped to INT64_MAX (128-bit fallback on overflow).
     [[nodiscard]] static constexpr int64_t dist_fixed_1e3(
         int64_t x1, int64_t y1, int64_t x2, int64_t y2) noexcept {
         constexpr uint64_t kScaleSq        = 1000000ULL;
@@ -488,7 +440,6 @@ struct ExactGridDistance {
     }
 };
 
-// Compile-time bit-exactness proofs for integer sqrt and fixed-point distance.
 static_assert(ExactGridDistance::isqrt64(0u) == 0u);
 static_assert(ExactGridDistance::isqrt64(1u) == 1u);
 static_assert(ExactGridDistance::isqrt64(2u) == 1u);

@@ -1,8 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: FlatDaryHeap (cache-friendly 4-ary min-heap) & EpochArray (O(1) clear)
-// Part of the GPL-3.0 algo_core SDK. Designed for zero-alloc Dijkstra/A* & supply flow.
-// -----------------------------------------------------------------------------
 
 #include <cstddef>
 #include <cstdint>
@@ -86,7 +82,6 @@ private:
     std::vector<Entry> data_;
 };
 
-// O(1)-clear generation-stamped dense array (eliminates per-query memset in Dijkstra/A* / caches).
 template <typename T>
 class EpochArray {
 public:
@@ -148,8 +143,6 @@ private:
     uint32_t              cur_epoch_ = 1u;
 };
 
-// Generation-stamped Indexed 4-ary Min-Heap:
-// O(1) decrease-key (zero duplicate nodes in Dijkstra/A*), O(1) clear between queries!
 template <typename KeyT, typename IdT = uint32_t>
 class Indexed4AryHeap {
 public:

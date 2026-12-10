@@ -1,10 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: FNV-1a 32-bit hash, exact 8-byte SWAR string equality, MSVC SSO
-// string resolver, and Clausewitz stride-24 Pair64 Robin-Hood flat map probe.
-// Strictly header-only C++20, Win7-safe, baseline x86-64 / SSE2 safe,
-// no alignas(16) on external-memory views, 100% deterministic.
-// -----------------------------------------------------------------------------
 
 #include <cstddef>
 #include <cstdint>
@@ -22,10 +16,6 @@
 
 namespace algo {
 
-// -----------------------------------------------------------------------------
-// Fnv1a32(s, len)
-// 4x unrolled byte-exact 32-bit FNV-1a hash (offset basis 0x811c9dc5, prime 0x01000193).
-// -----------------------------------------------------------------------------
 [[nodiscard]] ALGO_CORE_FORCEINLINE uint32_t Fnv1a32(const char* s, size_t len) noexcept {
     uint32_t h = 0x811c9dc5u;
     if (!s || len == 0u) {
@@ -45,11 +35,7 @@ namespace algo {
     return h;
 }
 
-// -----------------------------------------------------------------------------
-// SwarStrEq(a, b, len)
-// Exact 8-byte unaligned SWAR byte equality check covering 100% of [0, len)
-// without reading past either buffer end.
-// -----------------------------------------------------------------------------
+// Exact 8-byte unaligned SWAR byte equality without reading past either buffer end.
 [[nodiscard]] ALGO_CORE_FORCEINLINE bool SwarStrEq(
     const char* a, const char* b, size_t len) noexcept {
     if (len == 0u) {
@@ -103,11 +89,7 @@ namespace algo {
     return true;
 }
 
-// -----------------------------------------------------------------------------
-// PdxStringView & ResolvePdxSsoPtr
-// Non-owning view matching Paradox { const char* ptr; uint64_t len; } ABI (8B aligned),
-// plus release-ABI MSVC x64 std::string SSO resolver (cap > 15 ? heap ptr : inline buf).
-// -----------------------------------------------------------------------------
+// Paradox {const char* ptr, uint64_t len} view (8B aligned).
 struct PdxStringView {
     const char* ptr = nullptr;
     uint64_t    len = 0u;
@@ -132,10 +114,7 @@ struct PdxStringView {
 static_assert(sizeof(PdxStringView) == 16u);
 static_assert(alignof(PdxStringView) == 8u);
 
-// Resolves a 32-byte release-ABI MSVC x64 std::string:
-//   [+0x00..+0x0F] inline char[16] or heap char*
-//   [+0x10]        uint64_t size
-//   [+0x18]        uint64_t capacity (SSO threshold = 15)
+// MSVC x64 release std::string layout: [+0x00] inline[16]/ptr, [+0x10] size, [+0x18] cap (SSO <= 15).
 [[nodiscard]] ALGO_CORE_FORCEINLINE const char* ResolvePdxSsoPtr(
     const uint8_t* sso_str, size_t& out_len) noexcept {
     if (!sso_str) {
@@ -162,21 +141,8 @@ static_assert(alignof(PdxStringView) == 8u);
     return PdxStringView{p, static_cast<uint64_t>(len)};
 }
 
-// -----------------------------------------------------------------------------
-// PackPair64 & RobinHoodPair64Find(map, key)
-// Generic Clausewitz Robin-Hood stride-24 Pair64 flat-map probe.
-//
-// External map header layout (8B aligned):
-//   [+0x08] const uint8_t* buckets
-//   [+0x14] int32_t        mask (power-of-2 minus 1)
-//
-// Bucket layout (stride = 0x18 = 24 bytes):
-//   [+0x04] uint8_t  psl (1-based probe sequence length; 0 = empty / tail sentinel)
-//   [+0x08] uint64_t key (little-endian { uint32_t k0, uint32_t k1 })
-//   [+0x10] uint64_t value (8-byte value slot; pointer returned on hit)
-//
-// Returns pointer to value slot (`bucket + 0x10`) on hit, or `nullptr` on miss.
-// -----------------------------------------------------------------------------
+// Clausewitz Robin-Hood stride-24 Pair64 flat map probe:
+// header [+0x08] buckets, [+0x14] mask; bucket [+0x04] psl (0=empty), [+0x08] key, [+0x10] value.
 [[nodiscard]] constexpr uint64_t PackPair64(uint32_t k0, uint32_t k1) noexcept {
     return static_cast<uint64_t>(k0) | (static_cast<uint64_t>(k1) << 32);
 }

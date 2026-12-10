@@ -53,8 +53,11 @@ inline void PopulateBitsFromMsvcUnorderedSetI32(const uint8_t* obj, size_t base_
     uint64_t guard = 0;
     while (node && node != head && ++guard <= sz + 1ULL) {
         const int32_t k = *reinterpret_cast<const int32_t*>(node + 0x10u);
-        if (static_cast<uint32_t>(k) < 256u) {
-            bits[static_cast<uint32_t>(k) >> 6] |= (1ULL << (static_cast<uint32_t>(k) & 63u));
+        if (k >= 0 && k < 256) {
+            const uint32_t uk = static_cast<uint32_t>(k);
+            bits[uk >> 6] |= (1ULL << (uk & 63u));
+        } else {
+            incomplete = 1u;
         }
         node = *reinterpret_cast<const uintptr_t*>(node + 8u);
     }
@@ -118,6 +121,9 @@ class AttrBitset256Cache {
     }
 
 public:
+    // NOTE: Returns a raw pointer into the internal table that may be invalidated by a concurrent
+    // Reset(). Prefer value-copy QueryOrRefreshDualSet() for concurrency-safe snapshot reads and
+    // non-poisoning in-place refreshes.
     __forceinline const AttrBitset256Entry* LookupOrBuildDualSet(
         const uint8_t* obj, size_t set1_off, size_t set2_off, int32_t aux_tag) noexcept {
         if (!obj) return nullptr;
@@ -187,7 +193,7 @@ public:
         PopulateBitsFromMsvcUnorderedSetI32(obj, set2_off, bits, incomplete);
 
         const uint32_t sq = target->seq.load(std::memory_order_relaxed);
-        target->seq.store(sq + 1u, std::memory_order_relaxed);
+        target->seq.store(sq + 1u, std::memory_order_release);
         std::atomic_thread_fence(std::memory_order_acq_rel);
         for (int i = 0; i < 4; ++i) {
             std::atomic_ref<uint64_t>(target->bits[i]).store(bits[i], std::memory_order_relaxed);
@@ -210,7 +216,7 @@ public:
         for (uint32_t i = 0; i < Capacity; ++i) {
             AttrBitset256Entry& e = tbl_[i];
             const uint32_t sq = e.seq.load(std::memory_order_relaxed);
-            e.seq.store(sq + 1u, std::memory_order_relaxed);
+            e.seq.store(sq + 1u, std::memory_order_release);
             std::atomic_thread_fence(std::memory_order_acq_rel);
             e.obj_ptr.store(0u, std::memory_order_relaxed);
             for (int j = 0; j < 4; ++j) {
@@ -312,7 +318,7 @@ public:
         PopulateBitsFromMsvcUnorderedSetI32(obj, set2_off, bits, incomplete);
 
         const uint32_t sq = target->seq.load(std::memory_order_relaxed);
-        target->seq.store(sq + 1u, std::memory_order_relaxed);
+        target->seq.store(sq + 1u, std::memory_order_release);
         std::atomic_thread_fence(std::memory_order_acq_rel);
         for (int i = 0; i < 4; ++i) {
             std::atomic_ref<uint64_t>(target->bits[i]).store(bits[i], std::memory_order_relaxed);

@@ -1,8 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Branchless cmov & SIMD-assisted sorted flat-table search primitives.
-// Targets Clausewitz 16-byte-stride { uint32_t key, ... } flat maps.
-// -----------------------------------------------------------------------------
 
 #include "var_simd_avx2.h"
 

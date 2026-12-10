@@ -1,8 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Battle-tested SIMD fill, exact integer sqrt, branchless bsearch
-// Part of the GPL-3.0 algo_core SDK (strictly baseline x86-64 SSE2, bit-exact).
-// -----------------------------------------------------------------------------
 
 #include <cstddef>
 #include <cstdint>
@@ -10,7 +6,6 @@
 
 namespace eng::algo {
 
-// SSE2 16-byte / 32-byte unrolled uint16_t fill (replaces slow `rep stosw` / scalar loops).
 inline void SimdFill16(uint16_t* dst, size_t count, uint16_t val) noexcept {
     if (!dst || count == 0u) return;
     size_t i = 0u;
@@ -29,7 +24,6 @@ inline void SimdFill16(uint16_t* dst, size_t count, uint16_t val) noexcept {
     }
 }
 
-// SSE2 16-byte / 32-byte unrolled uint32_t fill.
 inline void SimdFill32(uint32_t* dst, size_t count, uint32_t val) noexcept {
     if (!dst || count == 0u) return;
     size_t i = 0u;

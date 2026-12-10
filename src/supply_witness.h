@@ -1,11 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Reusable P-WCH / J-ZMC / K-SWI / BitMatrix data structures
-//   - FlatGenMemo<T>        : O(1) generation-stamped TLS flat memo table
-//   - JZmcModifierShadow<N> : 512B presence bitset + flat clamped value shadow
-//   - FlagContainerIndex    : K-SWI 256-bit bloom + tiny open-addressed index
-//   - BitMatrix512          : 32KB L1-resident 512x512 boolean reachability matrix
-// -----------------------------------------------------------------------------
 
 #include <cstddef>
 #include <cstdint>
@@ -78,8 +71,7 @@ private:
     uint32_t              gen_ = 0u;
 };
 
-// J-ZMC Presence Bitset + Flat Clamped Value Shadow for sorted (id -> int64_t) modifier tables.
-// Misses reject in a single L1/L2 cache line load; hits return the exact pre-clamped value in O(1).
+// Presence bitset + flat clamped value shadow for sorted (id -> int64_t) modifier tables.
 template <uint32_t MaxIds = 4096u>
 struct alignas(64) JZmcModifierShadow {
     static_assert((MaxIds % 64u) == 0u, "MaxIds must be a multiple of 64");
@@ -135,9 +127,7 @@ struct alignas(64) JZmcModifierShadow {
     }
 };
 
-// K-SWI Dirty-Epoch 256-bit Bloom + Tiny Open-Addressed Index for linear flag arrays.
-// Validates (container_ptr, data_ptr, count, epoch) before use; guarantees 0 false positives
-// and 0 false negatives whenever every mutator bumps `epoch`.
+// Dirty-epoch 256-bit Bloom + open-addressed index; validates (container, data, count, epoch).
 class FlagContainerIndex {
 public:
     static constexpr uint32_t kMinCap = 32u;
@@ -279,7 +269,6 @@ private:
     uint32_t          gen_       = 0u;
 };
 
-// Compact 32 KB L1-resident 512x512 boolean reachability/eligibility matrix.
 struct alignas(64) BitMatrix512 {
     static constexpr uint32_t kDim   = 512u;
     static constexpr uint32_t kWords = kDim / 64u; // 8 words = 64B per row (1 cache line!)

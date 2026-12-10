@@ -1,10 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: O(1) existential-query witness cache (`exists x in S: P(x)`).
-// Part of the GPL-3.0 algo_core SDK.
-// Strictly header-only C++20, Win7-safe, baseline x86-64 safe,
-// 100% deterministic & multiplayer-safe, zero heap allocation in hot paths.
-// -----------------------------------------------------------------------------
 
 #include <cstddef>
 #include <cstdint>
@@ -25,11 +19,6 @@
 
 namespace algo {
 
-// -----------------------------------------------------------------------------
-// DefaultWitnessHasher<KeyT>
-// 100% deterministic, platform/stdlib-independent 64-bit mixer for integral,
-// enum, pointer, and unique-representation POD keys.
-// -----------------------------------------------------------------------------
 template <typename KeyT>
 struct DefaultWitnessHasher {
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr uint64_t Mix64(uint64_t x) noexcept {
@@ -75,27 +64,8 @@ struct WitnessCacheStats {
     uint64_t verify_mismatches = 0u;
 };
 
-// -----------------------------------------------------------------------------
-// WitnessCache<KeyT, WitnessT, Capacity, Hasher, CacheNegative, EpochT>
-//
-// Fixed power-of-2 direct-mapped witness cache for existential queries:
-//   exists x in S : P(x)
-//
-// - Positive hits verify the cached witness in O(1) via `verify_witness_fn(w)`.
-//   If the witness is still valid, returns `true` immediately without scanning S.
-// - If the witness has become stale within the same epoch, increments
-//   `revalidations` and executes `fallback_find_fn()` to locate a replacement
-//   witness (or record a negative result when `CacheNegative == true`).
-// - `fallback_find_fn` may either:
-//     (a) take 0 args and return `std::optional<WitnessT>`, OR
-//     (b) take `WitnessT& out_witness` and return `bool`.
-// - `bump_epoch()` performs O(1) global invalidation and handles EpochT
-//   wraparound cleanly by clearing the table whenever `epoch_` wraps to 0.
-// - `query_verified()` provides a built-in double-blind equivalence verifier
-//   that executes BOTH the cached path and the reference `fallback_find_fn()`,
-//   increments `verify_mismatches` on any disagreement, and returns the exact
-//   reference result.
-// -----------------------------------------------------------------------------
+// Fixed power-of-2 direct-mapped existential witness cache (`exists x in S: P(x)`).
+// fallback_find_fn returns std::optional<WitnessT> or bool(WitnessT& out); bump_epoch() clears on wrap to 0.
 template <
     typename KeyT,
     typename WitnessT,
@@ -246,8 +216,6 @@ public:
         stats_ = Stats{};
     }
 
-    // O(1) global invalidation. Handles EpochT wraparound cleanly by clearing the
-    // backing array and restarting at epoch 1 whenever `epoch_` wraps to 0.
     ALGO_CORE_FORCEINLINE void bump_epoch() noexcept(kNothrowClear) {
         ++stats_.invalidations;
         epoch_ = static_cast<EpochT>(epoch_ + static_cast<EpochT>(1u));
@@ -257,8 +225,6 @@ public:
         }
     }
 
-    // O(1) targeted invalidation for a single key.
-    // Returns true if an active entry matching `key` was invalidated.
     ALGO_CORE_FORCEINLINE bool invalidate_key(const KeyT& key) noexcept(kNothrowHash && kNothrowKeyEq) {
         Slot& slot = slots_[slot_index(key)];
         if (slot.occupied != 0u && slot.epoch == epoch_ && slot.key == key) {
@@ -271,14 +237,12 @@ public:
         return false;
     }
 
-    // Clears all table slots and resets epoch to 1. Preserves accumulated Stats.
     void clear() noexcept(kNothrowClear) {
         clear_table_only();
         epoch_ = static_cast<EpochT>(1u);
         ++stats_.invalidations;
     }
 
-    // Fast existential query: returns true iff `exists x in S: P(x)`.
     template <typename VerifyFn, typename FallbackFn>
     [[nodiscard]] ALGO_CORE_FORCEINLINE bool query(
         const KeyT& key, VerifyFn&& verify_witness_fn, FallbackFn&& fallback_find_fn) {
@@ -318,11 +282,7 @@ public:
         return false;
     }
 
-    // Double-blind equivalence verifier for CI / debug audits:
-    // Executes BOTH the cached fast path and the reference `fallback_find_fn()`,
-    // increments `stats_.verify_mismatches` on any disagreement (e.g. missing
-    // invalidation hook or unsound `verify_witness_fn`), repairs the slot to the
-    // reference ground truth, and always returns the exact reference result.
+    // Audit verifier: executes both cached path and fallback_find_fn(), counting/repairing mismatches.
     template <typename VerifyFn, typename FallbackFn>
     [[nodiscard]] bool query_verified(
         const KeyT& key, VerifyFn&& verify_witness_fn, FallbackFn&& fallback_find_fn) {

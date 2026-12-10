@@ -1,9 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Self-verifying TLS lookup caches & 2-way set-associative TLS memo.
-// Strictly header-only C++20, Win7-safe, baseline x86-64 / SSE2 safe,
-// trivially destructible (zero dynamic TLS destructor overhead), deterministic.
-// -----------------------------------------------------------------------------
 
 #include <bit>
 #include <cstddef>
@@ -27,16 +22,8 @@
 
 namespace algo {
 
-// -----------------------------------------------------------------------------
-// TlsArrayIdCache<Slots, DefaultIdOff>
-// Self-verifying O(1) TLS cache for Paradox pointer-array ID lookups where:
-//   - Array[0] is the null sentinel returned on miss / empty-like size <= 1.
-//   - Array[1..size-1] hold object pointers with an int32_t ID at byte offset IdOff.
-//
-// Zero invalidation hooks needed: every hit verifies (data, p0, p_last, size)
-// AND re-reads *(int32_t*)(data[idx] + IdOff) == target_id. Misses fall back to
-// a 4-way software-prefetched linear scan and populate the TLS slot.
-// -----------------------------------------------------------------------------
+// Self-verifying TLS cache for Paradox pointer-arrays (Array[0] = null sentinel;
+// Array[1..size-1] hold objects with int32_t ID at IdOff); re-verifies live memory on every hit.
 template <size_t Slots = 128u, size_t DefaultIdOff = 8u>
 class TlsArrayIdCache {
     static_assert(Slots >= 2u && (Slots & (Slots - 1u)) == 0u,
@@ -141,15 +128,7 @@ public:
     }
 };
 
-// -----------------------------------------------------------------------------
-// TlsTwoWayMemo<Sets, KeyT, ValT>
-// Lock-free 2-way set-associative exact TLS memoization table (LRU per set).
-// Default 2048 sets x 2 ways = 4096 entries (64 KB L2-resident for int64->int64,
-// 32B/set = 2 sets per 64B cache line).
-//
-// Correctly handles ALL KeyT values including KeyT{} (zero) via a side slot
-// without adding per-set valid-flag bloat or extra cache-line touches.
-// -----------------------------------------------------------------------------
+// 2-way set-associative TLS LRU memo; handles KeyT{} (zero) via a dedicated side slot.
 template <size_t Sets = 2048u, typename KeyT = int64_t, typename ValT = int64_t>
 class TlsTwoWayMemo {
     static_assert(Sets >= 2u && (Sets & (Sets - 1u)) == 0u,

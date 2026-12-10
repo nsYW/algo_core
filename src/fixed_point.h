@@ -1,4 +1,5 @@
 #pragma once
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -161,17 +162,11 @@ constexpr uint64_t AbsToU64(int64_t v) noexcept {
     return (v < 0) ? (0ULL - static_cast<uint64_t>(v)) : static_cast<uint64_t>(v);
 }
 
-// Exact floor((a * b) / d) with saturation to UINT64_MAX on overflow (hi >= d or d == 0).
-constexpr uint64_t MulDivU64Sat(uint64_t a, uint64_t b, uint64_t d) noexcept {
-    if (d == 0ULL) return (std::numeric_limits<uint64_t>::max)();
+constexpr void MulU64Full(uint64_t a, uint64_t b, uint64_t& out_lo, uint64_t& out_hi) noexcept {
 #if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
     if (!std::is_constant_evaluated()) {
-        uint64_t hi = 0ULL;
-        const uint64_t lo = _umul128(a, b, &hi);
-        if (hi >= d) return (std::numeric_limits<uint64_t>::max)();
-        if (hi == 0ULL) return lo / d;
-        uint64_t rem = 0ULL;
-        return _udiv128(hi, lo, d, &rem);
+        out_lo = _umul128(a, b, &out_hi);
+        return;
     }
 #endif
     const uint64_t a_lo = a & 0xFFFFFFFFULL;
@@ -185,12 +180,12 @@ constexpr uint64_t MulDivU64Sat(uint64_t a, uint64_t b, uint64_t d) noexcept {
     const uint64_t p3 = a_hi * b_hi;
 
     const uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
-    const uint64_t lo  = (p0 & 0xFFFFFFFFULL) | (mid << 32);
-    const uint64_t hi  = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+    out_lo             = (p0 & 0xFFFFFFFFULL) | (mid << 32);
+    out_hi             = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+}
 
-    if (hi >= d) return (std::numeric_limits<uint64_t>::max)();
-    if (hi == 0ULL) return lo / d;
-
+// Exact 128-by-64 unsigned division for hi < d, d >= 2 (constexpr helper).
+constexpr uint64_t Div128By64Exact(uint64_t hi, uint64_t lo, uint64_t d) noexcept {
     uint64_t rem = hi;
     uint64_t quo = 0ULL;
     for (int bit = 63; bit >= 0; --bit) {
@@ -203,6 +198,97 @@ constexpr uint64_t MulDivU64Sat(uint64_t a, uint64_t b, uint64_t d) noexcept {
         }
     }
     return quo;
+}
+
+// Precomputed Moller-Granlund 2-by-1 normalized reciprocal for exact 128-by-64
+// unsigned division by compile-time constant d >= 2 using only _umul128 (zero _udiv128).
+struct UnsignedDiv2By1Magic {
+    uint64_t d_norm  = 0ULL;
+    uint64_t v_recip = 0ULL;
+    uint8_t  shift   = 0u;
+};
+
+constexpr UnsignedDiv2By1Magic ComputeUnsignedDiv2By1Magic(uint64_t d) noexcept {
+    UnsignedDiv2By1Magic out{};
+    if (d < 2ULL) return out;
+    const uint32_t lz = static_cast<uint32_t>(std::countl_zero(d));
+    const uint64_t dn = d << lz;
+    out.d_norm        = dn;
+    out.v_recip       = Div128By64Exact(~dn, ~0ULL, dn);
+    out.shift         = static_cast<uint8_t>(lz);
+    return out;
+}
+
+// Exact floor((a * b) / d) with saturation to UINT64_MAX on overflow (hi >= d or d == 0).
+constexpr uint64_t MulDivU64Sat(uint64_t a, uint64_t b, uint64_t d) noexcept {
+    if (d == 0ULL) return (std::numeric_limits<uint64_t>::max)();
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+    if (!std::is_constant_evaluated()) {
+        uint64_t hi = 0ULL;
+        const uint64_t lo = _umul128(a, b, &hi);
+        if (hi >= d) return (std::numeric_limits<uint64_t>::max)();
+        if (hi == 0ULL) return lo / d;
+        uint64_t rem = 0ULL;
+        return _udiv128(hi, lo, d, &rem);
+    }
+#endif
+    uint64_t lo = 0ULL;
+    uint64_t hi = 0ULL;
+    MulU64Full(a, b, lo, hi);
+
+    if (hi >= d) return (std::numeric_limits<uint64_t>::max)();
+    if (hi == 0ULL) return lo / d;
+    return Div128By64Exact(hi, lo, d);
+}
+
+// Compile-time constant-divisor exact floor((a * b) / kDiv) with saturation to UINT64_MAX.
+// Eliminates hardware _udiv128 on all non-overflowing paths via Granlund-Montgomery /
+// Moller-Granlund 2-by-1 normalized reciprocal reduction, 100% bit-exact with MulDivU64Sat.
+template <uint64_t kDiv>
+constexpr uint64_t MulDivU64Const(uint64_t a, uint64_t b) noexcept {
+    if constexpr (kDiv == 0ULL) {
+        return (std::numeric_limits<uint64_t>::max)();
+    } else {
+        uint64_t lo = 0ULL;
+        uint64_t hi = 0ULL;
+        MulU64Full(a, b, lo, hi);
+
+        if constexpr (kDiv == 1ULL) {
+            return (hi != 0ULL) ? (std::numeric_limits<uint64_t>::max)() : lo;
+        } else if constexpr ((kDiv & (kDiv - 1ULL)) == 0ULL) {
+            if (hi >= kDiv) return (std::numeric_limits<uint64_t>::max)();
+            constexpr unsigned kShift = static_cast<unsigned>(std::countr_zero(kDiv));
+            return (hi << (64u - kShift)) | (lo >> kShift);
+        } else {
+            if (hi >= kDiv) return (std::numeric_limits<uint64_t>::max)();
+            if (hi == 0ULL) return lo / kDiv;
+
+            constexpr UnsignedDiv2By1Magic kMagic = ComputeUnsignedDiv2By1Magic(kDiv);
+            uint64_t u1 = hi;
+            uint64_t u0 = lo;
+            if constexpr (kMagic.shift != 0u) {
+                u1 = (hi << kMagic.shift) | (lo >> (64u - kMagic.shift));
+                u0 = lo << kMagic.shift;
+            }
+
+            uint64_t q0 = 0ULL;
+            uint64_t q1 = 0ULL;
+            MulU64Full(kMagic.v_recip, u1, q0, q1);
+            q0 += u0;
+            const uint64_t carry = (q0 < u0) ? 1ULL : 0ULL;
+            q1 = q1 + u1 + carry + 1ULL;
+
+            uint64_t r = u0 - q1 * kMagic.d_norm;
+            if (r > q0) {
+                --q1;
+                r += kMagic.d_norm;
+            }
+            if (r >= kMagic.d_norm) {
+                ++q1;
+            }
+            return q1;
+        }
+    }
 }
 
 } // namespace detail
@@ -264,10 +350,14 @@ struct FixedDomain {
     static constexpr StorageT Mul(StorageT a, StorageT b) noexcept {
         if (a == 0 || b == 0) return 0;
         const bool neg = (a < 0) != (b < 0);
-        const uint64_t q = detail::MulDivU64Sat(
-            detail::AbsToU64(static_cast<int64_t>(a)),
-            detail::AbsToU64(static_cast<int64_t>(b)),
-            static_cast<uint64_t>(kScale));
+        const uint64_t ua = detail::AbsToU64(static_cast<int64_t>(a));
+        const uint64_t ub = detail::AbsToU64(static_cast<int64_t>(b));
+        uint64_t q = 0ULL;
+        if constexpr (sizeof(StorageT) < sizeof(int64_t)) {
+            q = (ua * ub) / static_cast<uint64_t>(kScale);
+        } else {
+            q = detail::MulDivU64Const<static_cast<uint64_t>(kScale)>(ua, ub);
+        }
         return ClampSignedMagnitude(q, neg);
     }
 
@@ -293,6 +383,17 @@ static_assert(Fixed1e5::Add((std::numeric_limits<int64_t>::min)(), (std::numeric
 static_assert(Fixed1e5::Sub(0LL, (std::numeric_limits<int64_t>::min)()) == (std::numeric_limits<int64_t>::max)());
 static_assert(Fixed1e5::Mul(250000LL, 300000LL) == 750000LL);
 static_assert(Fixed1e5::Div(750000LL, 250000LL) == 300000LL);
+static_assert(detail::MulDivU64Const<1000ULL>(1000000000000ULL, 1000000000ULL) ==
+              detail::MulDivU64Sat(1000000000000ULL, 1000000000ULL, 1000ULL));
+static_assert(detail::MulDivU64Const<100000ULL>(9000000000000ULL, 100000000000ULL) ==
+              detail::MulDivU64Sat(9000000000000ULL, 100000000000ULL, 100000ULL));
+static_assert(detail::MulDivU64Const<100000ULL>((std::numeric_limits<uint64_t>::max)(), 99999ULL) ==
+              detail::MulDivU64Sat((std::numeric_limits<uint64_t>::max)(), 99999ULL, 100000ULL));
+static_assert(detail::MulDivU64Const<3ULL>((std::numeric_limits<uint64_t>::max)(), 2ULL) ==
+              detail::MulDivU64Sat((std::numeric_limits<uint64_t>::max)(), 2ULL, 3ULL));
+static_assert(Fixed1e5::Mul((std::numeric_limits<int64_t>::max)(), 100000LL) == (std::numeric_limits<int64_t>::max)());
+static_assert(Fixed1e5::Mul((std::numeric_limits<int64_t>::min)(), 100000LL) == (std::numeric_limits<int64_t>::min)());
+static_assert(Fixed1e5::Mul((std::numeric_limits<int64_t>::min)(), -100000LL) == (std::numeric_limits<int64_t>::max)());
 
 template <uint32_t kFracDigits = 3, uint32_t kMaxIntDigits = 6, typename OutInt = int32_t>
 inline bool FastParseFixedPointAscii(const char* s, OutInt& out_val) noexcept {

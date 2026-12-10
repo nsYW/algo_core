@@ -1,8 +1,4 @@
 #pragma once
-// -----------------------------------------------------------------------------
-// algo_core: Baseline x86-64 SSE2 pointer/pair scans, O(1) generation-stamped
-// 128-bit pair key index, and branchless 12-byte composite-key lower-bound.
-// -----------------------------------------------------------------------------
 
 #include <cstddef>
 #include <cstdint>
@@ -12,8 +8,6 @@
 
 namespace eng::algo {
 
-// Baseline SSE2 2-wide unaligned linear search over an array of 64-bit pointers.
-// Returns the exact first index in [0, count) matching `needle`, or -1 if absent.
 [[nodiscard]] inline int32_t FindPtrSse2(const void* const* arr,
                                          int32_t count,
                                          const void* needle) noexcept {
@@ -33,8 +27,6 @@ namespace eng::algo {
     return -1;
 }
 
-// Generation-stamped open-addressing hash map: (uint64_t k0, uint64_t k1) -> int32_t first_idx.
-// Designed for TLS reuse across O(N * M) -> O(N + M) area/pair matching passes with O(1) reset.
 class PairKeyIndex {
 public:
     static constexpr uint32_t kMinCap = 64u;
@@ -126,8 +118,6 @@ private:
     uint32_t          gen_  = 0u;
 };
 
-// Baseline SSE2 128-bit pair intersection test over two arrays of 16-byte { uint64_t a, uint64_t b }.
-// Uses O(na + nb) TLS PairKeyIndex for large arrays and unaligned SSE2 pcmpeqd scans for small arrays.
 [[nodiscard]] inline bool HasCommonPair16Sse2(const void* a_pairs,
                                               int32_t na,
                                               const void* b_pairs,
@@ -180,10 +170,7 @@ private:
     return false;
 }
 
-// Branchless lower_bound on a sorted array of 12-byte records:
-//   struct Entry12 { int32_t primary; uint32_t tag; int32_t payload; };
-// Ordered lexicographically by (primary, tag_map(tag)).
-// Returns true if an exact (primary, target_mapped_tag) match exists.
+// Branchless lower_bound on sorted 12-byte {int32_t primary, uint32_t tag, int32_t payload} records.
 template <typename TagMapper>
 [[nodiscard]] inline bool ContainsSortedComposite12Branchless(const void* base,
                                                               size_t count,
