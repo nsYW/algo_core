@@ -2,6 +2,7 @@
 
 #include "var_simd_avx2.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -55,6 +56,34 @@ template <size_t Stride = 16>
         return ::algo::bitset_simd::FindSortedStride16U32Avx2(records, count, needle);
     }
     return ::algo::bitset_simd::FindSortedStride16U32Scalar(records, count, needle);
+}
+
+[[nodiscard]] inline int32_t CompactPtrArrayExcluding(void** data,
+                                                      int32_t count,
+                                                      void** remove_buf,
+                                                      size_t remove_count) noexcept {
+    if (!data || count <= 0 || !remove_buf || remove_count == 0u) return count;
+    int32_t w = 0;
+    if (remove_count == 1u) {
+        void* const target = remove_buf[0];
+        for (int32_t i = 0; i < count; ++i) {
+            void* const cur = data[i];
+            if (cur != target) data[w++] = cur;
+        }
+        return w;
+    }
+    std::sort(remove_buf, remove_buf + remove_count);
+    void** const uniq_end = std::unique(remove_buf, remove_buf + remove_count);
+    void* const lo = remove_buf[0];
+    void* const hi = *(uniq_end - 1);
+    for (int32_t i = 0; i < count; ++i) {
+        void* const cur = data[i];
+        if (cur >= lo && cur <= hi && std::binary_search(remove_buf, uniq_end, cur)) {
+            continue;
+        }
+        data[w++] = cur;
+    }
+    return w;
 }
 
 } // namespace eng::algo
