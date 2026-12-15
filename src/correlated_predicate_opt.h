@@ -634,11 +634,202 @@ inline bool SolveExactAdaptiveTreeDAG(uint32_t m,
     return true;
 }
 
+// 4-Level Static Effect / Purity Lattice for Paradox Scripted Trigger Reordering (Book 23 Sec 3.2):
+//   P0_StrictPure          : read-only attribute/flag/constant check; freely reorderable
+//   P1_GuardDep            : depends on prerequisite guard bits in `prereq_masks[i]` (partial order)
+//   P2_TempWriteBarrier    : mutates temporary scope/event target; hard reordering barrier
+//   P3_OosSideEffectBarrier: PRNG / I/O / external state write; hard OOS reordering barrier
+enum class PredicatePurity : uint8_t {
+    P0_StrictPure           = 0u,
+    P1_GuardDep             = 1u,
+    P2_TempWriteBarrier     = 2u,
+    P3_OosSideEffectBarrier = 3u
+};
+
+// Partial-order-constrained exact conjunction SOS DP (1 <= r <= 12).
+// Predicate `i` may only be scheduled in state `s` when `(s & prereq_masks[i]) == prereq_masks[i]`.
+inline bool SolvePartialOrderConjunctionDP(uint32_t r,
+                                           const uint64_t* pass_masks,
+                                           uint32_t sample_count,
+                                           const uint32_t* weights,
+                                           const uint32_t* prereq_masks,
+                                           uint32_t* out_order,
+                                           uint32_t kappa               = 4u,
+                                           uint64_t* out_opt_cost_scaled = nullptr) noexcept {
+    static constexpr uint32_t kMaxR     = 12u;
+    static constexpr uint32_t kMaxState = 1u << kMaxR;
+    static constexpr uint64_t kQ24      = 1ULL << 24;
+    static constexpr uint64_t kInf      = (std::numeric_limits<uint64_t>::max)() >> 2;
+
+    if (r == 0u || r > kMaxR || !weights || !out_order) return false;
+    if (sample_count > 0u && !pass_masks) return false;
+
+    const uint32_t num_states = 1u << r;
+    const uint32_t full_mask  = num_states - 1u;
+
+    uint32_t prereq[kMaxR]{};
+    for (uint32_t i = 0u; i < r; ++i) {
+        prereq[i] = prereq_masks ? (prereq_masks[i] & full_mask & ~(1u << i)) : 0u;
+    }
+
+    uint32_t surv[kMaxState];
+    std::memset(surv, 0, static_cast<size_t>(num_states) * sizeof(uint32_t));
+    for (uint32_t t = 0u; t < sample_count; ++t) {
+        ++surv[static_cast<uint32_t>(pass_masks[t]) & full_mask];
+    }
+    for (uint32_t i = 0u; i < r; ++i) {
+        const uint32_t bit = 1u << i;
+        for (uint32_t s = 0u; s < num_states; ++s) {
+            if ((s & bit) == 0u) surv[s] += surv[s | bit];
+        }
+    }
+
+    uint32_t p_scaled[kMaxState];
+    if (kappa == 0u && sample_count > 0u) {
+        for (uint32_t s = 0u; s < num_states; ++s) p_scaled[s] = surv[s];
+    } else {
+        uint64_t p_marg_q24[kMaxR];
+        for (uint32_t i = 0u; i < r; ++i) {
+            p_marg_q24[i] = (sample_count > 0u)
+                ? ((static_cast<uint64_t>(surv[static_cast<size_t>(1u) << i]) * kQ24) / static_cast<uint64_t>(sample_count))
+                : (kQ24 >> 1);
+        }
+        uint32_t ind_q24[kMaxState];
+        ind_q24[0] = static_cast<uint32_t>(kQ24);
+        for (uint32_t s = 1u; s < num_states; ++s) {
+            const uint32_t lsb = s & (0u - s);
+            const uint32_t j   = detail::Ctz32Portable(lsb);
+            ind_q24[s] = static_cast<uint32_t>((static_cast<uint64_t>(ind_q24[s ^ lsb]) * p_marg_q24[j]) >> 24);
+        }
+        const uint64_t eff_k = static_cast<uint64_t>(kappa == 0u ? 1u : kappa);
+        const uint64_t denom = static_cast<uint64_t>(sample_count) + eff_k;
+        for (uint32_t s = 0u; s < num_states; ++s) {
+            p_scaled[s] = static_cast<uint32_t>((static_cast<uint64_t>(surv[s]) * kQ24 + eff_k * static_cast<uint64_t>(ind_q24[s])) / denom);
+        }
+    }
+
+    uint64_t dp[kMaxState];
+    uint8_t  choice[kMaxState];
+    dp[full_mask]     = 0ULL;
+    choice[full_mask] = 0u;
+
+    for (uint32_t rev = 1u; rev <= full_mask; ++rev) {
+        const uint32_t s  = full_mask - rev;
+        const uint64_t ps = static_cast<uint64_t>(p_scaled[s]);
+        uint64_t best     = kInf;
+        uint8_t  bi       = 0xFFu;
+
+        uint32_t avail = full_mask ^ s;
+        while (avail != 0u) {
+            const uint32_t lsb = avail & (0u - avail);
+            const uint32_t i   = detail::Ctz32Portable(lsb);
+            avail             ^= lsb;
+            if ((s & prereq[i]) != prereq[i]) continue; // Enforce partial-order guard!
+            const uint64_t sub = dp[s | lsb];
+            if (sub >= kInf) continue;
+            const uint64_t wi   = (weights[i] == 0u) ? 1ULL : static_cast<uint64_t>(weights[i]);
+            const uint64_t cand = ps * wi + sub;
+            if (cand < best) {
+                best = cand;
+                bi   = static_cast<uint8_t>(i);
+            }
+        }
+        dp[s]     = best;
+        choice[s] = bi;
+    }
+
+    if (dp[0] >= kInf) return false; // Cyclic prerequisites -> fail closed
+    uint32_t cur = 0u;
+    for (uint32_t step = 0u; step < r; ++step) {
+        const uint32_t pick = static_cast<uint32_t>(choice[cur]);
+        if (pick >= r) return false;
+        out_order[step] = pick;
+        cur            |= (1u << pick);
+    }
+    if (out_opt_cost_scaled) *out_opt_cost_scaled = dp[0];
+    return true;
+}
+
+// Segment-aware conjunction scheduler: splits at P2/P3 barriers and optimizes each P0/P1 segment
+// with exact partial-order SOS DP (k <= 12) or topological greedy (k <= 64).
+inline bool ScheduleConjunctionWithPurityLattice(uint32_t n,
+                                                 const PredicatePurity* purity,
+                                                 const uint64_t* prereq_masks,
+                                                 const uint64_t* pass_masks,
+                                                 uint32_t sample_count,
+                                                 const uint32_t* weights,
+                                                 uint32_t* out_order,
+                                                 uint32_t kappa = 4u) noexcept {
+    if (n == 0u || n > 64u || !weights || !out_order) return false;
+    uint32_t pos = 0u;
+    while (pos < n) {
+        if (purity && static_cast<uint8_t>(purity[pos]) >= static_cast<uint8_t>(PredicatePurity::P2_TempWriteBarrier)) {
+            out_order[pos] = pos;
+            ++pos;
+            continue;
+        }
+        uint32_t seg_end = pos;
+        while (seg_end < n &&
+               (!purity || static_cast<uint8_t>(purity[seg_end]) < static_cast<uint8_t>(PredicatePurity::P2_TempWriteBarrier))) {
+            ++seg_end;
+        }
+        const uint32_t seg_len = seg_end - pos;
+        if (seg_len == 1u) {
+            out_order[pos] = pos;
+        } else if (seg_len <= 12u) {
+            uint64_t seg_samples[CorrelatedProfileRing::kRingSize]{};
+            const uint32_t sc = (sample_count <= CorrelatedProfileRing::kRingSize) ? sample_count : CorrelatedProfileRing::kRingSize;
+            const uint64_t seg_mask = (1ULL << seg_len) - 1ULL;
+            for (uint32_t t = 0u; t < sc; ++t) {
+                seg_samples[t] = (pass_masks[t] >> pos) & seg_mask;
+            }
+            uint32_t seg_prereq[12]{};
+            for (uint32_t i = 0u; i < seg_len; ++i) {
+                if (prereq_masks) {
+                    seg_prereq[i] = static_cast<uint32_t>((prereq_masks[pos + i] >> pos) & seg_mask);
+                }
+            }
+            uint32_t local_ord[12]{};
+            if (SolvePartialOrderConjunctionDP(seg_len, seg_samples, sc, weights + pos, seg_prereq, local_ord, kappa)) {
+                for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + local_ord[i];
+            } else {
+                for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + i;
+            }
+        } else {
+            // Pure segment > 12 without intra-segment prerequisites: use 4-approx greedy; else preserve order.
+            bool has_prereq = false;
+            if (prereq_masks) {
+                for (uint32_t i = pos; i < seg_end; ++i) {
+                    if ((prereq_masks[i] >> pos) != 0ULL) { has_prereq = true; break; }
+                }
+            }
+            uint32_t local_ord[64]{};
+            if (!has_prereq && sample_count > 0u && pass_masks) {
+                uint64_t seg_samples[CorrelatedProfileRing::kRingSize]{};
+                const uint32_t sc = (sample_count <= CorrelatedProfileRing::kRingSize) ? sample_count : CorrelatedProfileRing::kRingSize;
+                for (uint32_t t = 0u; t < sc; ++t) seg_samples[t] = pass_masks[t] >> pos;
+                if (SolveGreedyConjunction4Approx(seg_len, seg_samples, sc, weights + pos, local_ord)) {
+                    for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + local_ord[i];
+                } else {
+                    for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + i;
+                }
+            } else {
+                for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + i;
+            }
+        }
+        pos = seg_end;
+    }
+    return true;
+}
+
 } // namespace algo_core
 
 namespace eng::algo {
 using ::algo_core::CorrelatedProfileRing;
+using ::algo_core::PredicatePurity;
 using ::algo_core::SolveExactConjunctionDP;
+using ::algo_core::SolvePartialOrderConjunctionDP;
+using ::algo_core::ScheduleConjunctionWithPurityLattice;
 using ::algo_core::SolveGreedyConjunction4Approx;
 using ::algo_core::BoolExprOp;
 using ::algo_core::BoolExprNode;
