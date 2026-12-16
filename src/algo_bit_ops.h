@@ -59,4 +59,4 @@ namespace eng::algo::bits {
     return x;
 }
 
-} // namespace eng::algo::bits
+}

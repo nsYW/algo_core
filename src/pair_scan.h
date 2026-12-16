@@ -183,7 +183,7 @@ inline bool HasCommonPair16StackHash(const uint8_t* small_arr,
     return false;
 }
 
-} // namespace detail
+}
 
 [[nodiscard]] inline bool HasCommonPair16Sse2(const void* a_pairs,
                                               int32_t na,
