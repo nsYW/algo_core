@@ -154,6 +154,76 @@ public:
         return true;
     }
 
+    template <typename Fn>
+    inline void ForEachMatchingPos(uint64_t pos_mask, uint64_t neg_mask, Fn&& fn) const {
+        if (pos_mask == 0ULL || num_entities_ == 0u) {
+            return;
+        }
+        const uint32_t p0 = iwcoj_detail::Ctz64(pos_mask);
+        const uint64_t rem_pos = pos_mask & (pos_mask - 1ULL);
+        const size_t p0_l1_base = static_cast<size_t>(p0) * l1_words_per_plane_;
+        const size_t p0_l0_base = static_cast<size_t>(p0) * l0_words_per_plane_;
+
+        for (uint32_t w1 = 0u; w1 < l1_words_per_plane_; ++w1) {
+            uint64_t l1_bits = l1_[p0_l1_base + w1];
+            if (l1_bits == 0ULL) {
+                continue;
+            }
+            uint64_t pm = rem_pos;
+            while (pm != 0ULL) {
+                const uint32_t p = iwcoj_detail::Ctz64(pm);
+                pm &= (pm - 1ULL);
+                l1_bits &= l1_[static_cast<size_t>(p) * l1_words_per_plane_ + w1];
+                if (l1_bits == 0ULL) {
+                    break;
+                }
+            }
+            while (l1_bits != 0ULL) {
+                const uint32_t b1 = iwcoj_detail::Ctz64(l1_bits);
+                l1_bits &= (l1_bits - 1ULL);
+                const uint32_t l0_off = (w1 << 6) + b1;
+                if (l0_off >= l0_words_per_plane_) {
+                    break;
+                }
+                uint64_t l0_bits = l0_[p0_l0_base + l0_off];
+                if (l0_bits == 0ULL) {
+                    continue;
+                }
+                uint64_t pm0 = rem_pos;
+                while (pm0 != 0ULL) {
+                    const uint32_t p = iwcoj_detail::Ctz64(pm0);
+                    pm0 &= (pm0 - 1ULL);
+                    l0_bits &= l0_[static_cast<size_t>(p) * l0_words_per_plane_ + l0_off];
+                    if (l0_bits == 0ULL) {
+                        break;
+                    }
+                }
+                if (l0_bits == 0ULL) {
+                    continue;
+                }
+                uint64_t nm0 = neg_mask;
+                while (nm0 != 0ULL) {
+                    const uint32_t q = iwcoj_detail::Ctz64(nm0);
+                    nm0 &= (nm0 - 1ULL);
+                    l0_bits &= ~l0_[static_cast<size_t>(q) * l0_words_per_plane_ + l0_off];
+                    if (l0_bits == 0ULL) {
+                        break;
+                    }
+                }
+                const uint32_t base_e = l0_off << 6;
+                while (l0_bits != 0ULL) {
+                    const uint32_t b0 = iwcoj_detail::Ctz64(l0_bits);
+                    l0_bits &= (l0_bits - 1ULL);
+                    const uint32_t e = base_e + b0;
+                    if (e >= num_entities_) {
+                        break;
+                    }
+                    fn(e);
+                }
+            }
+        }
+    }
+
     // Combined monotone epoch of all transitions that could turn MatchesMask(e, pos, neg) from false -> true.
     [[nodiscard]] inline uint64_t MonotoneTrueEpoch(uint64_t pos_mask, uint64_t neg_mask) const noexcept {
         uint64_t acc = 0ULL;
@@ -544,14 +614,11 @@ public:
     // --- 3. Full AGM-Optimal Cyclic Triangle Enumeration (Canonical Lexicographic Order) ---
     void EnumerateTrianglesWcoj(std::vector<IwcojTriangle>& out) const {
         out.clear();
-        for (uint32_t x = 0; x < num_entities_; ++x) {
-            if (!attrs_.MatchesMask(x, pred_.x_pos, pred_.x_neg)) {
-                continue;
-            }
+        auto emit_for_x = [&](uint32_t x) {
             const auto& ys = r1_.Fwd(x);
             const auto& zs = r3_.Fwd(x);
             if (ys.empty() || zs.empty()) {
-                continue;
+                return;
             }
             for (uint32_t y : ys) {
                 if (!attrs_.MatchesMask(y, pred_.y_pos, pred_.y_neg)) {
@@ -560,6 +627,16 @@ public:
                 IntersectGallop(r2_.Fwd(y), zs, pred_.z_pos, pred_.z_neg, [&](uint32_t z) {
                     out.push_back(IwcojTriangle{x, y, z});
                 });
+            }
+        };
+        if (pred_.x_pos != 0ULL) {
+            attrs_.ForEachMatchingPos(pred_.x_pos, pred_.x_neg, emit_for_x);
+        } else {
+            for (uint32_t x = 0; x < num_entities_; ++x) {
+                if (!attrs_.MatchesMask(x, 0ULL, pred_.x_neg)) {
+                    continue;
+                }
+                emit_for_x(x);
             }
         }
     }

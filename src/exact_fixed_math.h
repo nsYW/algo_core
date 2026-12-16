@@ -27,20 +27,46 @@ namespace algo {
 using ::eng::algo::ExactISqrt32;
 using ::eng::algo::ExactISqrt64;
 
-// Bit-exact signed division by 100000 across [INT64_MIN, INT64_MAX] (Granlund-Montgomery M=0x29F16B11C6D1E109, shift=14).
 [[nodiscard]] ALGO_CORE_FORCEINLINE int64_t FixedDiv100kExact(int64_t num) noexcept {
+    constexpr int64_t kMul = 0x29F16B11C6D1E109LL;
+    constexpr int kShift = 14;
 #if defined(_MSC_VER) && defined(_M_X64)
-    const int64_t hi = __mulh(num, 0x29F16B11C6D1E109LL);
-    const int64_t s  = hi >> 14;
+    const int64_t hi = __mulh(num, kMul);
+    const int64_t s  = hi >> kShift;
     return s + static_cast<int64_t>(static_cast<uint64_t>(s) >> 63);
 #elif defined(__SIZEOF_INT128__)
-    const __int128 prod = static_cast<__int128>(num) * static_cast<__int128>(0x29F16B11C6D1E109LL);
+    const __int128 prod = static_cast<__int128>(num) * static_cast<__int128>(kMul);
     const int64_t hi = static_cast<int64_t>(prod >> 64);
-    const int64_t s  = hi >> 14;
+    const int64_t s  = hi >> kShift;
     return s + static_cast<int64_t>(static_cast<uint64_t>(s) >> 63);
 #else
     return num / 100000LL;
 #endif
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE int64_t FixedDiv1000Exact64(int64_t num) noexcept {
+    constexpr int64_t kMul = 0x20C49BA5E353F7CFLL;
+    constexpr int kShift = 7;
+#if defined(_MSC_VER) && defined(_M_X64)
+    const int64_t hi = __mulh(num, kMul);
+    const int64_t s  = hi >> kShift;
+    return s + static_cast<int64_t>(static_cast<uint64_t>(s) >> 63);
+#elif defined(__SIZEOF_INT128__)
+    const __int128 prod = static_cast<__int128>(num) * static_cast<__int128>(kMul);
+    const int64_t hi = static_cast<int64_t>(prod >> 64);
+    const int64_t s  = hi >> kShift;
+    return s + static_cast<int64_t>(static_cast<uint64_t>(s) >> 63);
+#else
+    return num / 1000LL;
+#endif
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE int32_t FixedDiv1000Exact32(int32_t num) noexcept {
+    constexpr int64_t kMul = 0x10624DD3LL;
+    constexpr int kShift = 6;
+    const int64_t prod = static_cast<int64_t>(num) * kMul;
+    const int32_t s = static_cast<int32_t>(prod >> (32 + kShift));
+    return s + static_cast<int32_t>(static_cast<uint32_t>(s) >> 31);
 }
 
 [[nodiscard]] ALGO_CORE_FORCEINLINE int32_t SimdFindInt32_SSE2(
@@ -152,6 +178,8 @@ using ::eng::algo::ExactISqrt64;
 
 namespace eng::algo {
 using ::algo::FixedDiv100kExact;
+using ::algo::FixedDiv1000Exact64;
+using ::algo::FixedDiv1000Exact32;
 using ::algo::SimdFindInt32_SSE2;
 using ::algo::SimdAnyOf3Int32_SSE2;
 using ::algo::LowerBoundStridedInt32;
