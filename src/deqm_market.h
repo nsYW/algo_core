@@ -69,17 +69,26 @@ struct UDivResult {
 };
 
 [[nodiscard]] inline UDivResult MulDivU64(uint64_t a, uint64_t b, uint64_t d) noexcept {
+    if (d == 0u) {
+        return {(std::numeric_limits<uint64_t>::max)(), 0u};
+    }
 #if defined(_MSC_VER) && defined(_M_X64)
     uint64_t hi = 0;
     const uint64_t lo = _umul128(a, b, &hi);
+    if (hi >= d) {
+        return {(std::numeric_limits<uint64_t>::max)(), 0u};
+    }
     uint64_t rem = 0;
     const uint64_t q = _udiv128(hi, lo, d, &rem);
     return {q, rem};
 #elif defined(__SIZEOF_INT128__)
     const unsigned __int128 prod = static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b);
+    const uint64_t hi = static_cast<uint64_t>(prod >> 64);
+    if (hi >= d) {
+        return {(std::numeric_limits<uint64_t>::max)(), 0u};
+    }
     return {static_cast<uint64_t>(prod / d), static_cast<uint64_t>(prod % d)};
 #else
-    // Portable fallback for non-x64 / non-int128 platforms: split 32-bit limbs.
     const uint64_t a_lo = a & 0xFFFFFFFFULL;
     const uint64_t a_hi = a >> 32;
     const uint64_t b_lo = b & 0xFFFFFFFFULL;
@@ -91,12 +100,15 @@ struct UDivResult {
     const uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
     const uint64_t hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
     const uint64_t lo = (p0 & 0xFFFFFFFFULL) | (mid << 32);
-    // Long division of (hi:lo) by d.
-    uint64_t rem = hi % d;
+    if (hi >= d) {
+        return {(std::numeric_limits<uint64_t>::max)(), 0u};
+    }
+    uint64_t rem = hi;
     uint64_t q = 0;
     for (int bit = 63; bit >= 0; --bit) {
+        const uint64_t carry = rem >> 63;
         rem = (rem << 1) | ((lo >> bit) & 1ULL);
-        if (rem >= d) {
+        if (carry != 0ULL || rem >= d) {
             rem -= d;
             q |= (1ULL << bit);
         }
@@ -127,10 +139,10 @@ struct UDivResult {
         return 0;
     }
     const UDivResult res = MulDivU64(static_cast<uint64_t>(a), static_cast<uint64_t>(b), static_cast<uint64_t>(kScale));
-    return static_cast<int64_t>(res.q);
+    constexpr uint64_t kMaxI64 = static_cast<uint64_t>((std::numeric_limits<int64_t>::max)());
+    return (res.q > kMaxI64) ? (std::numeric_limits<int64_t>::max)() : static_cast<int64_t>(res.q);
 }
 
-// Exact non-negative {floor((a * b) / kScale), (a * b) % kScale}.
 struct ScaleDivMod {
     int64_t q;
     int64_t r;
@@ -141,6 +153,10 @@ struct ScaleDivMod {
         return {0, 0};
     }
     const UDivResult res = MulDivU64(static_cast<uint64_t>(a), static_cast<uint64_t>(b), static_cast<uint64_t>(kScale));
+    constexpr uint64_t kMaxI64 = static_cast<uint64_t>((std::numeric_limits<int64_t>::max)());
+    if (res.q > kMaxI64) {
+        return {(std::numeric_limits<int64_t>::max)(), 0};
+    }
     return {static_cast<int64_t>(res.q), static_cast<int64_t>(res.r)};
 }
 

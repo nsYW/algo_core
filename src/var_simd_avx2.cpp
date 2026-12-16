@@ -56,17 +56,12 @@ static inline uint32_t QueryBitset256SoaBatchAvx2Impl(const uint64_t state4[4],
     size_t i = 0u;
     const size_t vec_end = count & ~size_t(3u);
 
-    auto emit = [&](size_t idx, uint32_t hit) noexcept {
-        if constexpr (HasOut) {
-            if constexpr (HasIds) {
-                out_matched_ids[matched] = item_ids[idx];
-            } else {
-                out_matched_ids[matched] = static_cast<uint32_t>(idx);
-            }
+    auto write_hit = [&](size_t idx) noexcept {
+        if constexpr (HasIds) {
+            out_matched_ids[matched++] = item_ids[idx];
         } else {
-            (void)idx;
+            out_matched_ids[matched++] = static_cast<uint32_t>(idx);
         }
-        matched += hit;
     };
 
     for (; i < vec_end; i += 4u) {
@@ -84,10 +79,13 @@ static inline uint32_t QueryBitset256SoaBatchAvx2Impl(const uint64_t state4[4],
         const uint32_t h2 = static_cast<uint32_t>(_mm256_testz_si256(m2, m2) != 0);
         const uint32_t h3 = static_cast<uint32_t>(_mm256_testz_si256(m3, m3) != 0);
         if constexpr (HasOut) {
-            emit(i + 0u, h0);
-            emit(i + 1u, h1);
-            emit(i + 2u, h2);
-            emit(i + 3u, h3);
+            const uint32_t m = h0 | (h1 << 1) | (h2 << 2) | (h3 << 3);
+            if (m != 0u) {
+                if (m & 1u) write_hit(i + 0u);
+                if (m & 2u) write_hit(i + 1u);
+                if (m & 4u) write_hit(i + 2u);
+                if (m & 8u) write_hit(i + 3u);
+            }
         } else {
             matched += (h0 + h1) + (h2 + h3);
         }
@@ -95,8 +93,13 @@ static inline uint32_t QueryBitset256SoaBatchAvx2Impl(const uint64_t state4[4],
     for (; i < count; ++i) {
         const __m256i req = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(reqs_packed4 + i * 4u));
         const __m256i missing = _mm256_andnot_si256(st, req);
-        const uint32_t hit = static_cast<uint32_t>(_mm256_testz_si256(missing, missing) != 0);
-        emit(i, hit);
+        if (_mm256_testz_si256(missing, missing) != 0) {
+            if constexpr (HasOut) {
+                write_hit(i);
+            } else {
+                ++matched;
+            }
+        }
     }
     return matched;
 }

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <type_traits>
 
 #if defined(_MSC_VER)
@@ -422,10 +423,25 @@ public:
         for (size_t i = 0u; i < N; ++i) {
             Slot& sl = slots_[i];
             uint64_t s0 = sl.seq.load(std::memory_order_relaxed);
-            while ((s0 & 1ULL) != 0ULL ||
-                   !sl.seq.compare_exchange_weak(
-                       s0, s0 + 1ULL, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                detail::MemoCpuPause();
+            for (uint32_t spin = 0u;;) {
+                if ((s0 & 1ULL) != 0ULL) {
+                    if ((++spin & 63u) == 0u) {
+                        std::this_thread::yield();
+                    } else {
+                        detail::MemoCpuPause();
+                    }
+                    s0 = sl.seq.load(std::memory_order_relaxed);
+                    continue;
+                }
+                if (sl.seq.compare_exchange_weak(
+                        s0, s0 + 1ULL, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                    break;
+                }
+                if ((++spin & 63u) == 0u) {
+                    std::this_thread::yield();
+                } else {
+                    detail::MemoCpuPause();
+                }
             }
             std::atomic_thread_fence(std::memory_order_acq_rel);
             std::atomic_ref<uint64_t>(sl.epoch).store(0ULL, std::memory_order_relaxed);

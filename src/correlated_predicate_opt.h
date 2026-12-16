@@ -761,9 +761,13 @@ inline bool ScheduleConjunctionWithPurityLattice(uint32_t n,
                                                  uint32_t* out_order,
                                                  uint32_t kappa = 4u) noexcept {
     if (n == 0u || n > 64u || !weights || !out_order) return false;
+    if (sample_count > 0u && !pass_masks) return false;
     uint32_t pos = 0u;
     while (pos < n) {
         if (purity && static_cast<uint8_t>(purity[pos]) >= static_cast<uint8_t>(PredicatePurity::P2_TempWriteBarrier)) {
+            if (prereq_masks && (pos + 1u) < 64u && (prereq_masks[pos] >> (pos + 1u)) != 0ULL) {
+                return false;
+            }
             out_order[pos] = pos;
             ++pos;
             continue;
@@ -772,6 +776,13 @@ inline bool ScheduleConjunctionWithPurityLattice(uint32_t n,
         while (seg_end < n &&
                (!purity || static_cast<uint8_t>(purity[seg_end]) < static_cast<uint8_t>(PredicatePurity::P2_TempWriteBarrier))) {
             ++seg_end;
+        }
+        if (prereq_masks && seg_end < 64u) {
+            for (uint32_t i = pos; i < seg_end; ++i) {
+                if ((prereq_masks[i] >> seg_end) != 0ULL) {
+                    return false;
+                }
+            }
         }
         const uint32_t seg_len = seg_end - pos;
         if (seg_len == 1u) {

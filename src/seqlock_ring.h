@@ -411,9 +411,25 @@ public:
             for (uint32_t w = 0u; w < 2u; ++w) {
                 Way& way = st.ways[w];
                 uint32_t s0 = way.seq.load(std::memory_order_relaxed);
-                while ((s0 & 1u) != 0u ||
-                       !way.seq.compare_exchange_weak(s0, s0 + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                    CpuPause();
+                for (uint32_t spin = 0u;;) {
+                    if ((s0 & 1u) != 0u) {
+                        if ((++spin & 63u) == 0u) {
+                            std::this_thread::yield();
+                        } else {
+                            CpuPause();
+                        }
+                        s0 = way.seq.load(std::memory_order_relaxed);
+                        continue;
+                    }
+                    if (way.seq.compare_exchange_weak(
+                            s0, s0 + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                        break;
+                    }
+                    if ((++spin & 63u) == 0u) {
+                        std::this_thread::yield();
+                    } else {
+                        CpuPause();
+                    }
                 }
                 std::atomic_thread_fence(std::memory_order_acq_rel);
                 std::atomic_ref<uint32_t>(way.epoch).store(0u, std::memory_order_relaxed);
@@ -533,9 +549,25 @@ public:
 
     void Reset(uint64_t new_base_ep) noexcept {
         uint32_t rg = reset_gen_.load(std::memory_order_relaxed);
-        while ((rg & 1u) != 0u ||
-               !reset_gen_.compare_exchange_weak(rg, rg + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-            CpuPause();
+        for (uint32_t spin = 0u;;) {
+            if ((rg & 1u) != 0u) {
+                if ((++spin & 63u) == 0u) {
+                    std::this_thread::yield();
+                } else {
+                    CpuPause();
+                }
+                rg = reset_gen_.load(std::memory_order_relaxed);
+                continue;
+            }
+            if (reset_gen_.compare_exchange_weak(
+                    rg, rg + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                break;
+            }
+            if ((++spin & 63u) == 0u) {
+                std::this_thread::yield();
+            } else {
+                CpuPause();
+            }
         }
         for (uint32_t i = 0; i < kTableSize; ++i) {
             slots_[i].store(0ULL, std::memory_order_relaxed);

@@ -189,11 +189,11 @@ public:
         SlotStorage* old_slots  = slots_;
         const size_t old_groups = num_groups_;
 
-        GroupMeta*   new_meta  = new GroupMeta[ng]{};
-        SlotStorage* new_slots = new SlotStorage[ng * kSlotsPerGroup];
+        std::unique_ptr<GroupMeta[]>   new_meta(new GroupMeta[ng]{});
+        std::unique_ptr<SlotStorage[]> new_slots(new SlotStorage[ng * kSlotsPerGroup]);
 
-        meta_       = new_meta;
-        slots_      = new_slots;
+        meta_       = new_meta.release();
+        slots_      = new_slots.release();
         num_groups_ = ng;
         group_mask_ = ng - 1u;
         max_load_   = ComputeMaxLoad(ng);

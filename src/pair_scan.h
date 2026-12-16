@@ -118,6 +118,73 @@ private:
     uint32_t          gen_  = 0u;
 };
 
+namespace detail {
+
+[[nodiscard]] inline uint32_t HashPair16(uint64_t k0, uint64_t k1) noexcept {
+    uint64_t h = k0 * 0x9E3779B97F4A7C15ull ^ (k1 * 0xBF58476D1CE4E5B9ull);
+    h ^= h >> 30;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 27;
+    return static_cast<uint32_t>(h ^ (h >> 32));
+}
+
+template <uint32_t kCap>
+[[nodiscard]]
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+inline bool HasCommonPair16StackHash(const uint8_t* small_arr,
+                                                   int32_t small_n,
+                                                   const uint8_t* large_arr,
+                                                   int32_t large_n) noexcept {
+    static_assert((kCap & (kCap - 1u)) == 0u && kCap >= 64u);
+    constexpr uint32_t kMask = kCap - 1u;
+    uint64_t keys[kCap][2];
+    uint64_t occ[kCap / 64u]{};
+
+    for (int32_t i = 0; i < small_n; ++i) {
+        uint64_t k0 = 0u, k1 = 0u;
+        std::memcpy(&k0, small_arr + static_cast<size_t>(i) * 16u, 8u);
+        std::memcpy(&k1, small_arr + static_cast<size_t>(i) * 16u + 8u, 8u);
+        uint32_t idx = HashPair16(k0, k1) & kMask;
+        for (uint32_t p = 0u; p < kCap; ++p) {
+            const uint64_t bit = 1ULL << (idx & 63u);
+            if ((occ[idx >> 6] & bit) == 0ULL) {
+                occ[idx >> 6] |= bit;
+                keys[idx][0] = k0;
+                keys[idx][1] = k1;
+                break;
+            }
+            if (keys[idx][0] == k0 && keys[idx][1] == k1) {
+                break;
+            }
+            idx = (idx + 1u) & kMask;
+        }
+    }
+
+    for (int32_t j = 0; j < large_n; ++j) {
+        uint64_t k0 = 0u, k1 = 0u;
+        std::memcpy(&k0, large_arr + static_cast<size_t>(j) * 16u, 8u);
+        std::memcpy(&k1, large_arr + static_cast<size_t>(j) * 16u + 8u, 8u);
+        uint32_t idx = HashPair16(k0, k1) & kMask;
+        for (uint32_t p = 0u; p < kCap; ++p) {
+            const uint64_t bit = 1ULL << (idx & 63u);
+            if ((occ[idx >> 6] & bit) == 0ULL) {
+                break;
+            }
+            if (keys[idx][0] == k0 && keys[idx][1] == k1) {
+                return true;
+            }
+            idx = (idx + 1u) & kMask;
+        }
+    }
+    return false;
+}
+
+} // namespace detail
+
 [[nodiscard]] inline bool HasCommonPair16Sse2(const void* a_pairs,
                                               int32_t na,
                                               const void* b_pairs,
@@ -128,18 +195,24 @@ private:
     const auto* b = static_cast<const uint8_t*>(b_pairs);
 
     if (na >= 16 && nb >= 16) {
-        thread_local PairKeyIndex t_idx;
         const uint8_t* small_arr = (na <= nb) ? a : b;
         const int32_t  small_n   = (na <= nb) ? na : nb;
         const uint8_t* large_arr = (na <= nb) ? b : a;
         const int32_t  large_n   = (na <= nb) ? nb : na;
-        if (t_idx.Reset(static_cast<uint32_t>(small_n))) {
+        if (small_n <= 64) {
+            return detail::HasCommonPair16StackHash<128u>(small_arr, small_n, large_arr, large_n);
+        }
+        if (small_n <= 256) {
+            return detail::HasCommonPair16StackHash<512u>(small_arr, small_n, large_arr, large_n);
+        }
+        PairKeyIndex local_idx;
+        if (local_idx.Reset(static_cast<uint32_t>(small_n))) {
             bool all_ok = true;
             for (int32_t i = 0; i < small_n; ++i) {
                 uint64_t k0 = 0u, k1 = 0u;
                 std::memcpy(&k0, small_arr + static_cast<size_t>(i) * 16u, 8u);
                 std::memcpy(&k1, small_arr + static_cast<size_t>(i) * 16u + 8u, 8u);
-                if (!t_idx.InsertFirst(k0, k1, i)) {
+                if (!local_idx.InsertFirst(k0, k1, i)) {
                     all_ok = false;
                     break;
                 }
@@ -149,7 +222,7 @@ private:
                     uint64_t k0 = 0u, k1 = 0u;
                     std::memcpy(&k0, large_arr + static_cast<size_t>(j) * 16u, 8u);
                     std::memcpy(&k1, large_arr + static_cast<size_t>(j) * 16u + 8u, 8u);
-                    if (t_idx.Find(k0, k1) >= 0) return true;
+                    if (local_idx.Find(k0, k1) >= 0) return true;
                 }
                 return false;
             }
