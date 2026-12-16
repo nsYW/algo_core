@@ -1,13 +1,11 @@
 #pragma once
 
-#include <bit>
+#include "algo_bit_ops.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
-#if defined(_MSC_VER) && defined(_M_X64)
-#include <intrin.h>
-#endif
 
 namespace algo_core {
 
@@ -27,13 +25,7 @@ struct DialBucketQueue {
     size_t             total_count = 0u;
 
     [[nodiscard]] static __forceinline uint32_t Ctz64(uint64_t x) noexcept {
-#if defined(_MSC_VER) && defined(_M_X64)
-        unsigned long idx = 0ul;
-        _BitScanForward64(&idx, x);
-        return static_cast<uint32_t>(idx);
-#else
-        return static_cast<uint32_t>(std::countr_zero(x));
-#endif
+        return ::eng::algo::bits::Ctz64(x);
     }
 
     [[nodiscard]] static __forceinline uint32_t BucketIndex(uint32_t cost) noexcept {

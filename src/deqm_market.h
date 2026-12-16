@@ -11,6 +11,8 @@
 //   3. Zero heap allocations on hot paths after Reserve().
 //   4. Zero OS headers, zero third-party dependencies, baseline SSE2 / pure C++20 safe.
 
+#include "algo_bit_ops.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -31,22 +33,7 @@ inline constexpr int64_t kScale = 100000LL;
 inline constexpr int64_t kMaxPriceDev1e5 = 75000LL; // +/- 75% bounded price band
 inline constexpr int64_t kMinMult1e5 = 10000LL;     // 0.10x floor multiplier
 
-inline uint32_t Ctz64(uint64_t x) noexcept {
-#if defined(_MSC_VER) && defined(_M_X64)
-    unsigned long idx = 0;
-    _BitScanForward64(&idx, x);
-    return static_cast<uint32_t>(idx);
-#elif defined(__GNUC__) || defined(__clang__)
-    return static_cast<uint32_t>(__builtin_ctzll(x));
-#else
-    uint32_t n = 0u;
-    while ((x & 1ULL) == 0ULL) {
-        x >>= 1;
-        ++n;
-    }
-    return n;
-#endif
-}
+using ::eng::algo::bits::Ctz64;
 
 // Exact Euclidean floor division for signed numerator and positive divisor d > 0.
 [[nodiscard]] inline int64_t FloorDivPos(int64_t num, int64_t d) noexcept {

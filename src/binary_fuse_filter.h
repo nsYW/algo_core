@@ -1,14 +1,12 @@
 #pragma once
 
+#include "algo_bit_ops.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <vector>
-
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
 
 namespace algo_core {
 
@@ -200,33 +198,11 @@ public:
 
 private:
     [[nodiscard]] static inline uint64_t MulHi64(uint64_t a, uint64_t b) noexcept {
-#if defined(_MSC_VER) && defined(_M_X64)
-        uint64_t hi = 0ULL;
-        (void)_umul128(a, b, &hi);
-        return hi;
-#elif defined(__SIZEOF_INT128__)
-        return static_cast<uint64_t>((static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b)) >> 64);
-#else
-        const uint64_t a_lo = static_cast<uint32_t>(a);
-        const uint64_t a_hi = a >> 32;
-        const uint64_t b_lo = static_cast<uint32_t>(b);
-        const uint64_t b_hi = b >> 32;
-        const uint64_t p0   = a_lo * b_lo;
-        const uint64_t p1   = a_lo * b_hi;
-        const uint64_t p2   = a_hi * b_lo;
-        const uint64_t p3   = a_hi * b_hi;
-        const uint64_t mid  = (p0 >> 32) + static_cast<uint32_t>(p1) + static_cast<uint32_t>(p2);
-        return p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
-#endif
+        return ::eng::algo::bits::MulHi64(a, b);
     }
 
     [[nodiscard]] static inline uint64_t Mix64(uint64_t x) noexcept {
-        x ^= x >> 30;
-        x *= 0xBF58476D1CE4E5B9ULL;
-        x ^= x >> 27;
-        x *= 0x94D049BB133111EBULL;
-        x ^= x >> 31;
-        return x;
+        return ::eng::algo::bits::Mix64(x);
     }
 
     [[nodiscard]] static inline FingerprintT Fingerprint(uint64_t h) noexcept {

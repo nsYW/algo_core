@@ -1,5 +1,7 @@
 #pragma once
 
+#include "algo_bit_ops.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -33,22 +35,7 @@ inline uint32_t BitWidth32(uint32_t x) noexcept {
 #endif
 }
 
-inline uint32_t Ctz64(uint64_t x) noexcept {
-#if defined(_MSC_VER) && defined(_M_X64)
-    unsigned long idx = 0;
-    _BitScanForward64(&idx, x);
-    return static_cast<uint32_t>(idx);
-#elif defined(__GNUC__) || defined(__clang__)
-    return static_cast<uint32_t>(__builtin_ctzll(x));
-#else
-    uint32_t n = 0u;
-    while ((x & 1ULL) == 0ULL) {
-        x >>= 1;
-        ++n;
-    }
-    return n;
-#endif
-}
+using ::eng::algo::bits::Ctz64;
 
 } // namespace radix_heap_detail
 

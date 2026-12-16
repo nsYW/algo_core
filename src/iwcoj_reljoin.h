@@ -13,6 +13,8 @@
 //   4. Exact DBSP Z-set incremental delta-join maintenance (0 mismatches vs full recompute).
 //   5. Zero OS headers, zero third-party deps, baseline SSE2 / pure C++20 safe.
 
+#include "algo_bit_ops.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -20,30 +22,11 @@
 #include <utility>
 #include <vector>
 
-#if defined(_MSC_VER) && defined(_M_X64)
-#include <intrin.h>
-#endif
-
 namespace eng::algo {
 
 namespace iwcoj_detail {
 
-inline uint32_t Ctz64(uint64_t x) noexcept {
-#if defined(_MSC_VER) && defined(_M_X64)
-    unsigned long idx = 0;
-    _BitScanForward64(&idx, x);
-    return static_cast<uint32_t>(idx);
-#elif defined(__GNUC__) || defined(__clang__)
-    return static_cast<uint32_t>(__builtin_ctzll(x));
-#else
-    uint32_t n = 0u;
-    while ((x & 1ULL) == 0ULL) {
-        x >>= 1;
-        ++n;
-    }
-    return n;
-#endif
-}
+using ::eng::algo::bits::Ctz64;
 
 // Exponential galloping lower_bound into sorted uint32_t array [data + pos, data + n).
 // Optimal O(log(gap)) seek for skewed-degree Leapfrog Triejoin intersections.

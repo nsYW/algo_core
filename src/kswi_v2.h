@@ -1,5 +1,7 @@
 #pragma once
 
+#include "algo_bit_ops.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -8,37 +10,12 @@
 #include <utility>
 #include <vector>
 
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
-
 namespace eng::algo {
 
 namespace kswi_detail {
 
-inline uint32_t Ctz64(uint64_t x) noexcept {
-#if defined(_MSC_VER) && defined(_M_X64)
-    unsigned long idx = 0;
-    _BitScanForward64(&idx, x);
-    return static_cast<uint32_t>(idx);
-#elif defined(__GNUC__) || defined(__clang__)
-    return static_cast<uint32_t>(__builtin_ctzll(x));
-#else
-    uint32_t n = 0u;
-    while ((x & 1ULL) == 0ULL) {
-        x >>= 1;
-        ++n;
-    }
-    return n;
-#endif
-}
-
-constexpr uint32_t Popcount64Swar(uint64_t x) noexcept {
-    x = x - ((x >> 1) & 0x5555555555555555ULL);
-    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
-    x = (x + (x >> 4)) & 0x0F0F0F0FULL * 0x0100000001ULL;
-    return static_cast<uint32_t>((x * 0x0101010101010101ULL) >> 56);
-}
+using ::eng::algo::bits::Ctz64;
+using ::eng::algo::bits::Popcount64Swar;
 
 } // namespace kswi_detail
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "algo_bit_ops.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -16,12 +18,7 @@ namespace algo_core {
 
 namespace detail {
 
-[[nodiscard]] inline uint32_t Popcount64Swar(uint64_t x) noexcept {
-    x = x - ((x >> 1) & 0x5555555555555555ULL);
-    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
-    x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-    return static_cast<uint32_t>((x * 0x0101010101010101ULL) >> 56);
-}
+using ::eng::algo::bits::Popcount64Swar;
 
 [[nodiscard]] inline uint32_t Ctz32Portable(uint32_t x) noexcept {
     if (x == 0u) return 32u;

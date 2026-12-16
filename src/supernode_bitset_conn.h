@@ -7,33 +7,20 @@
 //      (degree-ordered pruned Dijkstra/BFS; ~150-350 KB on 1000-star galaxy, 40-80 ns exact Query).
 // Strictly deterministic, baseline SSE2, zero alignas(>=16) on stack, zero heap allocs on query.
 
+#include "algo_bit_ops.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <vector>
 
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
-
 namespace algo_core {
 
 namespace detail {
 
 [[nodiscard]] inline uint32_t Ctz64Conn(uint64_t x) noexcept {
-    if (x == 0ULL) return 64u;
-#if defined(_MSC_VER) && defined(_M_X64)
-    unsigned long idx = 0u;
-    _BitScanForward64(&idx, x);
-    return static_cast<uint32_t>(idx);
-#elif defined(__GNUC__) || defined(__clang__)
-    return static_cast<uint32_t>(__builtin_ctzll(x));
-#else
-    uint32_t n = 0u;
-    while ((x & 1ULL) == 0ULL) { x >>= 1u; ++n; }
-    return n;
-#endif
+    return ::eng::algo::bits::Ctz64(x);
 }
 
 } // namespace detail

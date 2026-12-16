@@ -1,5 +1,7 @@
 #pragma once
 
+#include "seqlock_ring.h"
+
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -7,12 +9,6 @@
 #include <cstring>
 #include <thread>
 #include <type_traits>
-
-#if defined(_MSC_VER)
-#include <intrin.h>
-#elif defined(__x86_64__) || defined(__i386__)
-#include <immintrin.h>
-#endif
 
 #ifndef ALGO_CORE_FORCEINLINE
 #if defined(_MSC_VER)
@@ -29,17 +25,7 @@ namespace algo {
 namespace detail {
 
 ALGO_CORE_FORCEINLINE void MemoCpuPause() noexcept {
-#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
-    _mm_pause();
-#elif defined(_M_ARM64) || defined(__aarch64__)
-#if defined(_MSC_VER)
-    __yield();
-#else
-    __asm__ __volatile__("yield" ::: "memory");
-#endif
-#else
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-#endif
+    ::eng::algo::CpuPause();
 }
 
 template <typename KeyT>
@@ -78,39 +64,7 @@ ALGO_CORE_FORCEINLINE uint64_t HashMemoKey64(const KeyT& key) noexcept {
 }
 
 template <typename T>
-struct MemoAtomicWordBox {
-    static_assert(std::is_trivially_copyable_v<T>, "T must be trivially copyable");
-    static constexpr size_t kWordBytes =
-        (sizeof(T) >= 8u && (sizeof(T) % 8u) == 0u && alignof(T) >= 8u) ? 8u :
-        (sizeof(T) >= 4u && (sizeof(T) % 4u) == 0u && alignof(T) >= 4u) ? 4u :
-        (sizeof(T) >= 2u && (sizeof(T) % 2u) == 0u && alignof(T) >= 2u) ? 2u : 1u;
-    using WordT = std::conditional_t<kWordBytes == 8u, uint64_t,
-                  std::conditional_t<kWordBytes == 4u, uint32_t,
-                  std::conditional_t<kWordBytes == 2u, uint16_t, uint8_t>>>;
-    static_assert(std::atomic_ref<WordT>::is_always_lock_free, "Seqlock word type must be lock-free");
-    static constexpr size_t kNumWords = sizeof(T) / sizeof(WordT);
-
-    alignas(alignof(T) > alignof(WordT) ? alignof(T) : alignof(WordT))
-    mutable WordT words[kNumWords]{};
-
-    ALGO_CORE_FORCEINLINE T LoadRelaxed() const noexcept {
-        alignas(T) WordT tmp[kNumWords];
-        for (size_t i = 0u; i < kNumWords; ++i) {
-            tmp[i] = std::atomic_ref<WordT>(words[i]).load(std::memory_order_relaxed);
-        }
-        T out{};
-        std::memcpy(&out, tmp, sizeof(T));
-        return out;
-    }
-
-    ALGO_CORE_FORCEINLINE void StoreRelaxed(const T& val) noexcept {
-        alignas(T) WordT tmp[kNumWords];
-        std::memcpy(tmp, &val, sizeof(T));
-        for (size_t i = 0u; i < kNumWords; ++i) {
-            std::atomic_ref<WordT>(words[i]).store(tmp[i], std::memory_order_relaxed);
-        }
-    }
-};
+using MemoAtomicWordBox = ::eng::algo::detail::AtomicWordBox<T>;
 
 } // namespace detail
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "algo_bit_ops.h"
+
 #include <bit>
 #include <concepts>
 #include <cstddef>
@@ -24,12 +26,7 @@ namespace algo {
 template <typename KeyT>
 struct DefaultPathMemoHasher {
     [[nodiscard]] static ALGO_CORE_FORCEINLINE constexpr uint64_t Mix64(uint64_t x) noexcept {
-        x ^= x >> 30u;
-        x *= 0xBF58476D1CE4E5B9ULL;
-        x ^= x >> 27u;
-        x *= 0x94D049BB133111EBULL;
-        x ^= x >> 31u;
-        return x;
+        return ::eng::algo::bits::Mix64(x);
     }
 
     [[nodiscard]] ALGO_CORE_FORCEINLINE uint64_t operator()(const KeyT& key) const noexcept {

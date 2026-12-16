@@ -1,13 +1,11 @@
 #pragma once
 
+#include "algo_bit_ops.h"
+
 #include <algorithm>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
-#if defined(_MSC_VER) && defined(_M_X64)
-#include <intrin.h>
-#endif
 
 namespace algo_core {
 
@@ -235,13 +233,7 @@ private:
     };
 
     [[nodiscard]] static __forceinline uint32_t Ctz64(uint64_t x) noexcept {
-#if defined(_MSC_VER) && defined(_M_X64)
-        unsigned long idx = 0ul;
-        _BitScanForward64(&idx, x);
-        return static_cast<uint32_t>(idx);
-#else
-        return static_cast<uint32_t>(std::countr_zero(x));
-#endif
+        return ::eng::algo::bits::Ctz64(x);
     }
 
     uint32_t                           num_rules_       = 0u;
