@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <emmintrin.h>
@@ -507,9 +508,19 @@ public:
         const int32_t* const down_up_edge = hier_->down_up_edge.data();
         int64_t* const up_w               = up_weight_.data();
 
+#ifndef NDEBUG
+        uint64_t prev_key = 0ULL;
+        bool     has_prev = false;
+#endif
         int32_t last_e = -1;
         while (!dirty.Empty()) {
-            const int32_t e = dirty.Pop().val;
+            const auto popped = dirty.Pop();
+#ifndef NDEBUG
+            assert(!has_prev || popped.key >= prev_key);
+            prev_key = popped.key;
+            has_prev = true;
+#endif
+            const int32_t e = popped.val;
             if (e == last_e) continue;
             last_e = e;
 
@@ -752,9 +763,19 @@ public:
         std::vector<int32_t> changed_basic;
         size_t phase1_pops = 0u;
         int32_t last_e     = -1;
+#ifndef NDEBUG
+        uint64_t prev_up_key = 0ULL;
+        bool     has_prev_up = false;
+#endif
 
         while (!dirty_up.Empty()) {
-            const int32_t e = dirty_up.Pop().val;
+            const auto popped = dirty_up.Pop();
+#ifndef NDEBUG
+            assert(!has_prev_up || popped.key >= prev_up_key);
+            prev_up_key = popped.key;
+            has_prev_up = true;
+#endif
+            const int32_t e = popped.val;
             if (e == last_e) continue;
             last_e = e;
 
@@ -867,9 +888,19 @@ public:
         size_t         p2_pops   = 0u;
         int32_t        last_p2_e = -1;
         bool           need_csr  = false;
+#ifndef NDEBUG
+        uint64_t prev_down_key = 0ULL;
+        bool     has_prev_down = false;
+#endif
 
         while (!dirty_down.Empty()) {
-            const int32_t e = dirty_down.Pop().val;
+            const auto popped = dirty_down.Pop();
+#ifndef NDEBUG
+            assert(!has_prev_down || popped.key >= prev_down_key);
+            prev_down_key = popped.key;
+            has_prev_down = true;
+#endif
+            const int32_t e = popped.val;
             if (e == last_p2_e) continue;
             last_p2_e = e;
 
@@ -1274,6 +1305,12 @@ public:
         if (!hier_ || !hier_->Valid()) return false;
         if (count != hier_->num_orig_edges) return false;
         if (count > 0u && !orig_weights) return false;
+
+        for (size_t i = 0u; i < count; ++i) {
+            for (int k = 0; k < 8; ++k) {
+                if (orig_weights[i].w[k] < 0) return false;
+            }
+        }
 
         const size_t num_up = hier_->up_target.size();
         CchEdgeWeights8 inf_vec{};

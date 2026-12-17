@@ -306,6 +306,7 @@ public:
         if (plane >= kPlanes || row >= rows_ || row_epoch_[row] != global_rel_epoch_) {
             return -1;
         }
+        if (stride_words_ == 0u || l0_stride_words_ == 0u) return 0;
         return RowAnyUnchecked(plane, row) ? 1 : 0;
     }
 
@@ -319,10 +320,11 @@ public:
             row_epoch_[row_b] != global_rel_epoch_) {
             return -1;
         }
-        const uint64_t* l0_a = &row_l0_[plane_a][static_cast<size_t>(row_a) * l0_stride_words_];
-        const uint64_t* l0_b = &row_l0_[plane_b][static_cast<size_t>(row_b) * l0_stride_words_];
-        const uint64_t* wa   = &planes_[plane_a][static_cast<size_t>(row_a) * stride_words_];
-        const uint64_t* wb   = &planes_[plane_b][static_cast<size_t>(row_b) * stride_words_];
+        if (stride_words_ == 0u || l0_stride_words_ == 0u) return 0;
+        const uint64_t* l0_a = row_l0_[plane_a].data() + static_cast<size_t>(row_a) * l0_stride_words_;
+        const uint64_t* l0_b = row_l0_[plane_b].data() + static_cast<size_t>(row_b) * l0_stride_words_;
+        const uint64_t* wa   = planes_[plane_a].data() + static_cast<size_t>(row_a) * stride_words_;
+        const uint64_t* wb   = planes_[plane_b].data() + static_cast<size_t>(row_b) * stride_words_;
 
         for (uint32_t g = 0u; g < l0_stride_words_; ++g) {
             uint64_t common = l0_a[g] & l0_b[g];
@@ -344,15 +346,16 @@ public:
         if (plane >= kPlanes || row >= rows_ || row_epoch_[row] != global_rel_epoch_) {
             return -1;
         }
+        if (stride_words_ == 0u || l0_stride_words_ == 0u || filter.L0WordCount() == 0u) return 0;
         const uint32_t l0_limit = (l0_stride_words_ < filter.L0WordCount())
                                       ? l0_stride_words_
                                       : filter.L0WordCount();
         const uint32_t l1_limit = (stride_words_ < filter.L1WordCount())
                                       ? stride_words_
                                       : filter.L1WordCount();
-        const uint64_t* l0_r    = &row_l0_[plane][static_cast<size_t>(row) * l0_stride_words_];
+        const uint64_t* l0_r    = row_l0_[plane].data() + static_cast<size_t>(row) * l0_stride_words_;
         const uint64_t* l0_f    = filter.L0Data();
-        const uint64_t* wr      = &planes_[plane][static_cast<size_t>(row) * stride_words_];
+        const uint64_t* wr      = planes_[plane].data() + static_cast<size_t>(row) * stride_words_;
         const uint64_t* wf      = filter.L1Data();
 
         for (uint32_t g = 0u; g < l0_limit; ++g) {
@@ -378,10 +381,11 @@ public:
             row_epoch_[row_b] != global_rel_epoch_) {
             return -1;
         }
-        const uint64_t* l0_a = &row_l0_[plane_a][static_cast<size_t>(row_a) * l0_stride_words_];
-        const uint64_t* l0_b = &row_l0_[plane_b][static_cast<size_t>(row_b) * l0_stride_words_];
-        const uint64_t* wa   = &planes_[plane_a][static_cast<size_t>(row_a) * stride_words_];
-        const uint64_t* wb   = &planes_[plane_b][static_cast<size_t>(row_b) * stride_words_];
+        if (stride_words_ == 0u || l0_stride_words_ == 0u) return 0;
+        const uint64_t* l0_a = row_l0_[plane_a].data() + static_cast<size_t>(row_a) * l0_stride_words_;
+        const uint64_t* l0_b = row_l0_[plane_b].data() + static_cast<size_t>(row_b) * l0_stride_words_;
+        const uint64_t* wa   = planes_[plane_a].data() + static_cast<size_t>(row_a) * stride_words_;
+        const uint64_t* wb   = planes_[plane_b].data() + static_cast<size_t>(row_b) * stride_words_;
 
         uint32_t emitted = 0u;
         for (uint32_t g = 0u; g < l0_stride_words_; ++g) {
@@ -410,15 +414,16 @@ public:
         if (plane >= kPlanes || row >= rows_ || row_epoch_[row] != global_rel_epoch_) {
             return -1;
         }
+        if (stride_words_ == 0u || l0_stride_words_ == 0u || filter.L0WordCount() == 0u) return 0;
         const uint32_t l0_limit = (l0_stride_words_ < filter.L0WordCount())
                                       ? l0_stride_words_
                                       : filter.L0WordCount();
         const uint32_t l1_limit = (stride_words_ < filter.L1WordCount())
                                       ? stride_words_
                                       : filter.L1WordCount();
-        const uint64_t* l0_r    = &row_l0_[plane][static_cast<size_t>(row) * l0_stride_words_];
+        const uint64_t* l0_r    = row_l0_[plane].data() + static_cast<size_t>(row) * l0_stride_words_;
         const uint64_t* l0_f    = filter.L0Data();
-        const uint64_t* wr      = &planes_[plane][static_cast<size_t>(row) * stride_words_];
+        const uint64_t* wr      = planes_[plane].data() + static_cast<size_t>(row) * stride_words_;
         const uint64_t* wf      = filter.L1Data();
 
         uint32_t emitted = 0u;
@@ -454,7 +459,8 @@ public:
 
 private:
     [[nodiscard]] bool RowAnyUnchecked(uint32_t plane, uint32_t row) const noexcept {
-        const uint64_t* l0 = &row_l0_[plane][static_cast<size_t>(row) * l0_stride_words_];
+        if (l0_stride_words_ == 0u) return false;
+        const uint64_t* l0 = row_l0_[plane].data() + static_cast<size_t>(row) * l0_stride_words_;
         for (uint32_t g = 0u; g < l0_stride_words_; ++g) {
             if (l0[g] != 0ULL) return true;
         }

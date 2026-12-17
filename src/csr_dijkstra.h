@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace algo_core {
@@ -219,9 +220,13 @@ inline bool RunCsrDijkstraFrom(const CsrGraph& g,
 
         for (uint32_t e = e_beg; e < e_end; ++e) {
             const int64_t w = csr_edges[e].w;
-            if (w < 0LL) return false;
+            if (w < 0LL) {
+                s.NextEpoch();
+                return false;
+            }
             const uint32_t v = csr_edges[e].to;
             if (v >= num_nodes) continue;
+            if (w > (std::numeric_limits<int64_t>::max)() - u_dist) continue;
             const int64_t nd = u_dist + w;
             if (seen[v] != ep) {
                 seen[v]     = ep;

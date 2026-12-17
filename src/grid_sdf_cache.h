@@ -106,7 +106,19 @@ __forceinline void SdfColSweep(SdfCell2D* cells,
 }
 
 inline void SdfSweepFull2D(SdfCell2D* cells, uint32_t width, uint32_t height) noexcept {
-    if (!cells || width == 0u || height < 2u) return;
+    if (!cells || width == 0u || height == 0u) return;
+    if (height == 1u) {
+        if (width > 1u) {
+            for (uint32_t x = 1u; x < width; ++x) {
+                SdfCompareCellInline(cells[x], cells[x - 1u], 1, 0);
+            }
+            for (int32_t x = static_cast<int32_t>(width) - 2; x >= 0; --x) {
+                const uint32_t ux = static_cast<uint32_t>(x);
+                SdfCompareCellInline(cells[ux], cells[ux + 1u], 1, 0);
+            }
+        }
+        return;
+    }
     for (uint32_t y = 1u; y < height; ++y) {
         SdfRowSweep(cells, y, -1, width);
     }
@@ -204,9 +216,15 @@ inline void QuantizeSdfCellsU8(const SdfCell2D* cells,
                                float radius,
                                uint8_t* out_px) noexcept {
     if (!cells || !out_px || pixels == 0u) return;
+    if (!(radius > 0.0f)) {
+        for (uint32_t idx = 0u; idx < pixels; ++idx) {
+            out_px[idx] = (cells[idx].dist_sq > 0) ? 255u : 0u;
+        }
+        return;
+    }
     const float neg_r          = -radius;
     const float span           = radius - neg_r;
-    const bool  can_fast_clamp = (radius > 0.0f && radius < 46000.0f);
+    const bool  can_fast_clamp = (radius < 46000.0f);
     const int32_t r_sq_hi      = can_fast_clamp ? (static_cast<int32_t>(radius * radius) + 1) : INT32_MAX;
 
     for (uint32_t idx = 0u; idx < pixels; ++idx) {
@@ -221,9 +239,9 @@ inline void QuantizeSdfCellsU8(const SdfCell2D* cells,
                 continue;
             }
         }
-        const int32_t abs_d2 = (d2 < 0) ? -d2 : d2;
-        const float   sign   = (d2 < 0) ? -1.0f : 1.0f;
-        const float   dist   = std::sqrt(static_cast<float>(abs_d2)) * sign;
+        const uint32_t abs_d2 = (d2 < 0) ? (0u - static_cast<uint32_t>(d2)) : static_cast<uint32_t>(d2);
+        const float    sign   = (d2 < 0) ? -1.0f : 1.0f;
+        const float    dist   = std::sqrt(static_cast<float>(abs_d2)) * sign;
         const float   scaled = ((dist - neg_r) * 255.0f) / span + 0.0f;
         float clamped = 0.0f;
         if (!(0.0f > scaled)) {

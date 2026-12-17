@@ -36,24 +36,28 @@ ALGO_CORE_FORCEINLINE uint64_t HashMemoKey64(const KeyT& key) noexcept {
         x = static_cast<uint64_t>(key);
     } else if constexpr (std::is_pointer_v<KeyT>) {
         x = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(key));
-    } else if constexpr (sizeof(KeyT) <= sizeof(uint64_t)) {
-        std::memcpy(&x, &key, sizeof(KeyT));
     } else {
-        alignas(KeyT) uint8_t bytes[sizeof(KeyT)];
-        std::memcpy(bytes, &key, sizeof(KeyT));
-        uint64_t h = 0xCBF29CE484222325ULL;
-        size_t i = 0u;
-        for (; i + 8u <= sizeof(KeyT); i += 8u) {
-            uint64_t w = 0ULL;
-            std::memcpy(&w, bytes + i, 8u);
-            h ^= w;
-            h *= 0x100000001B3ULL;
+        static_assert(std::has_unique_object_representations_v<KeyT>,
+                      "HashMemoKey64 non-scalar KeyT must have unique object representations");
+        if constexpr (sizeof(KeyT) <= sizeof(uint64_t)) {
+            std::memcpy(&x, &key, sizeof(KeyT));
+        } else {
+            alignas(KeyT) uint8_t bytes[sizeof(KeyT)];
+            std::memcpy(bytes, &key, sizeof(KeyT));
+            uint64_t h = 0xCBF29CE484222325ULL;
+            size_t i = 0u;
+            for (; i + 8u <= sizeof(KeyT); i += 8u) {
+                uint64_t w = 0ULL;
+                std::memcpy(&w, bytes + i, 8u);
+                h ^= w;
+                h *= 0x100000001B3ULL;
+            }
+            for (; i < sizeof(KeyT); ++i) {
+                h ^= static_cast<uint64_t>(bytes[i]);
+                h *= 0x100000001B3ULL;
+            }
+            x = h;
         }
-        for (; i < sizeof(KeyT); ++i) {
-            h ^= static_cast<uint64_t>(bytes[i]);
-            h *= 0x100000001B3ULL;
-        }
-        x = h;
     }
     x ^= x >> 30;
     x *= 0xBF58476D1CE4E5B9ULL;
@@ -82,10 +86,9 @@ class Bit31PartitionedTlsMemo {
     static_assert(std::is_trivially_copyable_v<ValT> && std::is_trivially_destructible_v<ValT>,
                   "Bit31PartitionedTlsMemo ValT must be trivially copyable and destructible");
 
-    static constexpr size_t   kMask          = N - 1u;
-    static constexpr uint32_t kMainBit       = 0x80000000u;
-    static constexpr uint32_t kTagMask       = 0x7FFFFFFFu;
-    static constexpr uint64_t kNoWorkerEpoch = ~0ULL;
+    static constexpr size_t   kMask    = N - 1u;
+    static constexpr uint32_t kMainBit = 0x80000000u;
+    static constexpr uint32_t kTagMask = 0x7FFFFFFFu;
 
     struct Slot {
         uint32_t tag;
@@ -96,8 +99,9 @@ class Bit31PartitionedTlsMemo {
     Slot     slots_[N]{};
     uint32_t local_gen_         = 0u;
     uint32_t depth_             = 0u;
-    uint64_t last_worker_epoch_ = kNoWorkerEpoch;
+    uint64_t last_worker_epoch_ = 0ULL;
     uint32_t last_worker_tag_   = 0u;
+    bool     has_worker_epoch_  = false;
     bool     worker_zero_alias_ = false;
 
     static ALGO_CORE_FORCEINLINE size_t SlotIndex(const KeyT& key) noexcept {
@@ -162,7 +166,7 @@ public:
             }
             return kMainBit | (local_gen_ & kTagMask);
         }
-        if (global_epoch == last_worker_epoch_) [[likely]] {
+        if (has_worker_epoch_ && global_epoch == last_worker_epoch_) [[likely]] {
             return last_worker_tag_;
         }
         uint32_t ep31 = static_cast<uint32_t>(global_epoch) & kTagMask;
@@ -171,7 +175,7 @@ public:
             ep31 = 1u;
             worker_zero_alias_ = true;
         } else {
-            const bool hi_changed = (last_worker_epoch_ != kNoWorkerEpoch) &&
+            const bool hi_changed = has_worker_epoch_ &&
                                     ((global_epoch >> 31u) != (last_worker_epoch_ >> 31u));
             if (hi_changed || (worker_zero_alias_ && ep31 == 1u)) {
                 ClearWorkerSlots();
@@ -180,6 +184,7 @@ public:
         }
         last_worker_epoch_ = global_epoch;
         last_worker_tag_   = ep31;
+        has_worker_epoch_  = true;
         return ep31;
     }
 
@@ -245,8 +250,9 @@ public:
         std::memset(slots_, 0, sizeof(slots_));
         local_gen_         = 0u;
         depth_             = 0u;
-        last_worker_epoch_ = kNoWorkerEpoch;
+        last_worker_epoch_ = 0ULL;
         last_worker_tag_   = 0u;
+        has_worker_epoch_  = false;
         worker_zero_alias_ = false;
     }
 

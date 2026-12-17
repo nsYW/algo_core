@@ -77,10 +77,11 @@ struct AltLandmarks {
             if (d != out_dist[u]) continue;
             const int32_t eb = off[u];
             const int32_t ee = off[u + 1];
+            if (eb < ee && !edges) continue;
             for (int32_t e = eb; e < ee; ++e) {
                 const int32_t v  = edges[e].dst;
                 const int64_t w  = edges[e].weight;
-                if (w < 0LL || v < 0 || v >= node_count) continue;
+                if (w < 0LL || w >= kInf || d >= kInf - w || v < 0 || v >= node_count) continue;
                 const int64_t nd = d + w;
                 if (nd < out_dist[v]) {
                     out_dist[v] = nd;
@@ -98,6 +99,8 @@ struct AltLandmarks {
                   const AltDirectedEdge* fwd_edges) noexcept {
         Clear();
         if (primary_nodes <= 0 || total_node_count < primary_nodes || !fwd_off) return 0;
+        const int32_t total_edges = fwd_off[total_node_count];
+        if (total_edges < 0 || (total_edges > 0 && !fwd_edges)) return 0;
 
         num_primary_nodes = primary_nodes;
         total_nodes       = total_node_count;
@@ -249,7 +252,16 @@ struct AltLandmarks {
                   int32_t total_node_count,
                   const std::vector<int32_t>& fwd_off,
                   const std::vector<AltDirectedEdge>& fwd_edges) noexcept {
-        if (static_cast<int32_t>(fwd_off.size()) < total_node_count + 1) return 0;
+        if (primary_nodes <= 0 || total_node_count < primary_nodes ||
+            fwd_off.size() < static_cast<size_t>(total_node_count) + 1u) {
+            Clear();
+            return 0;
+        }
+        const int32_t total_edges = fwd_off[static_cast<size_t>(total_node_count)];
+        if (total_edges < 0 || static_cast<size_t>(total_edges) > fwd_edges.size()) {
+            Clear();
+            return 0;
+        }
         return Build(primary_nodes,
                      total_node_count,
                      fwd_off.data(),

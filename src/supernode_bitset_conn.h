@@ -47,12 +47,16 @@ public:
                       const DstT* hl_dst) noexcept {
         Clear();
         if (num_nodes <= 0 || num_nodes > kMaxNodes || !hl_off) return;
+        const int32_t total_edges = hl_off[num_nodes];
+        if (total_edges < 0 || (total_edges > 0 && !hl_dst)) {
+            Clear();
+            return;
+        }
         num_nodes_ = num_nodes;
         num_words_ = (num_nodes + 63) >> 6;
-        const int32_t total_edges = hl_off[num_nodes];
         hl_off_.assign(hl_off, hl_off + num_nodes + 1);
-        hl_dst_.resize(static_cast<size_t>(total_edges > 0 ? total_edges : 0));
-        if (total_edges > 0 && hl_dst) {
+        hl_dst_.resize(static_cast<size_t>(total_edges));
+        if (total_edges > 0) {
             for (int32_t i = 0; i < total_edges; ++i) {
                 hl_dst_[static_cast<size_t>(i)] = static_cast<uint16_t>(hl_dst[i]);
             }
@@ -333,7 +337,7 @@ public:
                 for (int32_t e = eb; e < ee; ++e) {
                     const int32_t v = adj_edges[static_cast<size_t>(e)].dst;
                     const int64_t w = adj_edges[static_cast<size_t>(e)].w;
-                    if (v < 0 || v >= num_nodes || w < 0LL) continue;
+                    if (v < 0 || v >= num_nodes || w < 0LL || w >= kInf || d >= kInf - w) continue;
                     const int64_t nd = d + w;
                     if (seen_gen[static_cast<size_t>(v)] != cur_gen || nd < dist[static_cast<size_t>(v)]) {
                         seen_gen[static_cast<size_t>(v)] = cur_gen;
@@ -365,8 +369,8 @@ public:
 
     // Exact shortest-path distance query via sorted-merge on ascending hub_rank (~40-80 ns).
     [[nodiscard]] __forceinline int64_t Query(int32_t u, int32_t v) const noexcept {
-        if (u == v) return 0LL;
         if (u < 0 || u >= num_nodes_ || v < 0 || v >= num_nodes_) return kInf;
+        if (u == v) return 0LL;
         const HubEntry* a    = labels_.data() + label_off_[static_cast<size_t>(u)];
         const HubEntry* aend = labels_.data() + label_off_[static_cast<size_t>(u) + 1u];
         const HubEntry* b    = labels_.data() + label_off_[static_cast<size_t>(v)];

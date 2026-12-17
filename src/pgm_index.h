@@ -203,16 +203,13 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
         const size_t run_last = i;
         ++i;
 
-        // Giant duplicate run (> 2 * eps_build): flush active segment and emit dedicated flat segment.
-        if (static_cast<int64_t>(run_last - run_first) > 2LL * eps_build) {
+        if (static_cast<int64_t>(run_last - run_first) >= 2LL * eps_build) {
             if (seg_pts > 0u) {
                 emit_segment(seg_start_i, seg_end_i);
                 reset_cone();
             }
             out_segs.push_back(PgmSegment{k, static_cast<uint32_t>(run_last + 1u), 0ULL, static_cast<int64_t>(run_first)});
-            // Next distinct key (if any) starts a new segment with first_key = keys[run_last + 1],
-            // and if keys[run_last + 1] > k + 1, emit a bridge segment at k + 1 pointing to run_last + 1.
-            if (i < n && keys[i] > k + 1u) {
+            if (k < 0xFFFFFFFFu && (i == n || keys[i] > k + 1u)) {
                 out_segs.push_back(
                     PgmSegment{k + 1u, static_cast<uint32_t>(run_last + 1u), 0ULL, static_cast<int64_t>(run_last + 1u)});
             }
@@ -262,9 +259,10 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
             continue;
         }
 
-        // Tighten min-slope ray if p1 lies strictly above rect[0] -> rect[2].
-        if (PgmCrossSign128(rect[2].x - rect[0].x, rect[2].y - rect[0].y,
-                            p1.x - rect[0].x, p1.y - rect[0].y) > 0) {
+        const bool tighten_min =
+            PgmCrossSign128(rect[2].x - rect[0].x, rect[2].y - rect[0].y,
+                            p1.x - rect[0].x, p1.y - rect[0].y) > 0;
+        if (tighten_min) {
             while (upper_start + 1u < upper.size() &&
                    PgmCrossSign128(p1.x - upper[upper_start].x, p1.y - upper[upper_start].y,
                                    upper[upper_start + 1u].x - upper[upper_start].x,
@@ -273,20 +271,8 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
             }
             rect[0] = upper[upper_start];
             rect[2] = p1;
-
-            while (lower.size() - lower_start >= 2u) {
-                const PgmPt& a = lower[lower.size() - 2u];
-                const PgmPt& b = lower[lower.size() - 1u];
-                if (PgmCrossSign128(p1.x - a.x, p1.y - a.y, b.x - a.x, b.y - a.y) <= 0) {
-                    lower.pop_back();
-                } else {
-                    break;
-                }
-            }
-            lower.push_back(p1);
         }
 
-        // Tighten max-slope ray if p2 lies strictly below rect[1] -> rect[3].
         if (PgmCrossSign128(rect[3].x - rect[1].x, rect[3].y - rect[1].y,
                             p2.x - rect[1].x, p2.y - rect[1].y) < 0) {
             while (lower_start + 1u < lower.size() &&
@@ -308,6 +294,19 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
                 }
             }
             upper.push_back(p2);
+        }
+
+        if (tighten_min) {
+            while (lower.size() - lower_start >= 2u) {
+                const PgmPt& a = lower[lower.size() - 2u];
+                const PgmPt& b = lower[lower.size() - 1u];
+                if (PgmCrossSign128(p1.x - a.x, p1.y - a.y, b.x - a.x, b.y - a.y) <= 0) {
+                    lower.pop_back();
+                } else {
+                    break;
+                }
+            }
+            lower.push_back(p1);
         }
 
         seg_end_i = run_last;

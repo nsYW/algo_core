@@ -413,7 +413,14 @@ struct alignas(8) JzmcDeltaTerm {
 
 template <typename ValT>
 inline size_t JzmcCancelBatchInPlace(std::vector<JzmcDeltaTerm<ValT>>& terms) {
-    if (terms.size() < 2u) return terms.size();
+    if (terms.empty()) return 0u;
+    if (terms.size() == 1u) {
+        if (terms[0].value == 0) {
+            terms.clear();
+            return 0u;
+        }
+        return 1u;
+    }
     std::sort(terms.begin(), terms.end(),
               [](const JzmcDeltaTerm<ValT>& a, const JzmcDeltaTerm<ValT>& b) noexcept {
                   if (a.channel != b.channel) return a.channel < b.channel;

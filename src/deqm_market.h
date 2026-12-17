@@ -218,6 +218,9 @@ struct DeqmFixed {
     // Truncates toward zero so step is deterministic and monotone toward target_price.
     [[nodiscard]] static inline int64_t DampPrice1e5(
         int64_t curr_price, int64_t target_price, int64_t damping_1e5) noexcept {
+        if (damping_1e5 <= 0) {
+            return curr_price;
+        }
         if (curr_price == target_price || damping_1e5 >= kScale) {
             return target_price;
         }
@@ -439,6 +442,11 @@ public:
         c.sell_mult_1e5 = DeqmFixed::kScale;
         c.elasticity_1e5 = elasticity_1e5;
         dirty_cells_.Set(cell);
+        for (uint32_t cid = cell_cluster_head_[cell]; cid != kInvalidId; cid = cluster_cell_next_[cid]) {
+            if (clusters_[cid].active != 0u) {
+                dirty_clusters_.Set(cid);
+            }
+        }
     }
 
     // O(1) Pop insertion (zero heap allocation; preserves existing cold witness when active).

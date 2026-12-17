@@ -798,29 +798,70 @@ inline bool ScheduleConjunctionWithPurityLattice(uint32_t n,
                 }
             }
             uint32_t local_ord[12]{};
-            if (SolvePartialOrderConjunctionDP(seg_len, seg_samples, sc, weights + pos, seg_prereq, local_ord, kappa)) {
-                for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + local_ord[i];
-            } else {
-                for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + i;
+            if (!SolvePartialOrderConjunctionDP(seg_len, seg_samples, sc, weights + pos, seg_prereq, local_ord, kappa)) {
+                return false;
             }
+            for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + local_ord[i];
         } else {
-            // Pure segment > 12 without intra-segment prerequisites: use 4-approx greedy; else preserve order.
+            const uint64_t seg_mask = (seg_len == 64u) ? ~0ULL : ((1ULL << seg_len) - 1ULL);
             bool has_prereq = false;
+            uint64_t seg_prereq[64]{};
             if (prereq_masks) {
-                for (uint32_t i = pos; i < seg_end; ++i) {
-                    if ((prereq_masks[i] >> pos) != 0ULL) { has_prereq = true; break; }
+                for (uint32_t i = 0u; i < seg_len; ++i) {
+                    const uint64_t pm = (prereq_masks[pos + i] >> pos) & seg_mask & ~(1ULL << i);
+                    seg_prereq[i] = pm;
+                    if (pm != 0ULL) has_prereq = true;
                 }
             }
-            uint32_t local_ord[64]{};
-            if (!has_prereq && sample_count > 0u && pass_masks) {
+            if (has_prereq) {
+                uint32_t marg_fail[64]{};
+                const uint32_t sc = (sample_count <= CorrelatedProfileRing::kRingSize) ? sample_count : CorrelatedProfileRing::kRingSize;
+                for (uint32_t t = 0u; t < sc; ++t) {
+                    const uint64_t fail_bits = ~(pass_masks[t] >> pos) & seg_mask;
+                    for (uint32_t i = 0u; i < seg_len; ++i) {
+                        if ((fail_bits & (1ULL << i)) != 0ULL) ++marg_fail[i];
+                    }
+                }
+                uint64_t done_mask = 0ULL;
+                uint32_t emitted = 0u;
+                for (uint32_t step = 0u; step < seg_len; ++step) {
+                    uint32_t best_i = seg_len;
+                    uint64_t best_mf = 0ULL;
+                    uint64_t best_w = 1ULL;
+                    for (uint32_t i = 0u; i < seg_len; ++i) {
+                        if ((done_mask & (1ULL << i)) != 0ULL) continue;
+                        if ((done_mask & seg_prereq[i]) != seg_prereq[i]) continue;
+                        const uint64_t wi = (weights[pos + i] == 0u) ? 1ULL : static_cast<uint64_t>(weights[pos + i]);
+                        const uint64_t mf = static_cast<uint64_t>(marg_fail[i]);
+                        if (best_i == seg_len) {
+                            best_i = i;
+                            best_mf = mf;
+                            best_w = wi;
+                        } else {
+                            const uint64_t lhs = mf * best_w;
+                            const uint64_t rhs = best_mf * wi;
+                            if (lhs > rhs || (lhs == rhs && wi < best_w)) {
+                                best_i = i;
+                                best_mf = mf;
+                                best_w = wi;
+                            }
+                        }
+                    }
+                    if (best_i == seg_len) return false;
+                    out_order[pos + emitted] = pos + best_i;
+                    done_mask |= (1ULL << best_i);
+                    ++emitted;
+                }
+                if (emitted < seg_len) return false;
+            } else if (sample_count > 0u && pass_masks) {
+                uint32_t local_ord[64]{};
                 uint64_t seg_samples[CorrelatedProfileRing::kRingSize]{};
                 const uint32_t sc = (sample_count <= CorrelatedProfileRing::kRingSize) ? sample_count : CorrelatedProfileRing::kRingSize;
                 for (uint32_t t = 0u; t < sc; ++t) seg_samples[t] = pass_masks[t] >> pos;
-                if (SolveGreedyConjunction4Approx(seg_len, seg_samples, sc, weights + pos, local_ord)) {
-                    for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + local_ord[i];
-                } else {
-                    for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + i;
+                if (!SolveGreedyConjunction4Approx(seg_len, seg_samples, sc, weights + pos, local_ord)) {
+                    return false;
                 }
+                for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + local_ord[i];
             } else {
                 for (uint32_t i = 0u; i < seg_len; ++i) out_order[pos + i] = pos + i;
             }

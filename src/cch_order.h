@@ -4,6 +4,7 @@
 #include "flat_dary_heap.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -797,9 +798,9 @@ inline bool ComputeFlowCutterOrder(int32_t n,
     if (n <= 0) return false;
     if (m > 0u && !edges) return false;
 
-    double clamped = imbalance;
-    if (clamped < 0.02) clamped = 0.02;
-    if (clamped > 0.49) clamped = 0.49;
+    double clamped = std::isnan(imbalance) ? 0.33 : imbalance;
+    if (!(clamped >= 0.02)) clamped = 0.02;
+    if (!(clamped <= 0.49)) clamped = 0.49;
     const int32_t imbal_pm = static_cast<int32_t>(clamped * 1000.0 + 0.5);
 
     std::vector<std::vector<int32_t>> global_adj;
@@ -834,9 +835,9 @@ inline bool ComputeInertialFlowOrder(int32_t n,
     if (n <= 0 || !coords) return false;
     if (m > 0u && !edges) return false;
 
-    double clamped = imbalance;
-    if (clamped < 0.05) clamped = 0.05;
-    if (clamped > 0.45) clamped = 0.45;
+    double clamped = std::isnan(imbalance) ? 0.34 : imbalance;
+    if (!(clamped >= 0.05)) clamped = 0.05;
+    if (!(clamped <= 0.45)) clamped = 0.45;
     const int32_t imbal_pm = static_cast<int32_t>(clamped * 1000.0 + 0.5);
 
     std::vector<std::vector<int32_t>> global_adj;

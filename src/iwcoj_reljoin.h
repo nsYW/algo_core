@@ -78,6 +78,7 @@ public:
 
     // Sets attribute bit (returns true if state transitioned 0 -> 1).
     inline bool Set(uint32_t plane, uint32_t entity) noexcept {
+        if (plane >= num_planes_ || entity >= num_entities_) return false;
         const size_t w_idx = static_cast<size_t>(plane) * l0_words_per_plane_ + (entity >> 6);
         const uint64_t bit = 1ULL << (entity & 63u);
         if ((l0_[w_idx] & bit) != 0ULL) {
@@ -93,6 +94,7 @@ public:
 
     // Clears attribute bit (returns true if state transitioned 1 -> 0).
     inline bool Clear(uint32_t plane, uint32_t entity) noexcept {
+        if (plane >= num_planes_ || entity >= num_entities_) return false;
         const size_t w_idx = static_cast<size_t>(plane) * l0_words_per_plane_ + (entity >> 6);
         const uint64_t bit = 1ULL << (entity & 63u);
         if ((l0_[w_idx] & bit) == 0ULL) {
@@ -109,13 +111,25 @@ public:
     }
 
     [[nodiscard]] inline bool Test(uint32_t plane, uint32_t entity) const noexcept {
+        if (plane >= num_planes_ || entity >= num_entities_) return false;
         const size_t w_idx = static_cast<size_t>(plane) * l0_words_per_plane_ + (entity >> 6);
         return (l0_[w_idx] & (1ULL << (entity & 63u))) != 0ULL;
+    }
+
+    [[nodiscard]] inline uint64_t ValidPlaneMask() const noexcept {
+        return (num_planes_ >= 64u) ? ~0ULL : ((1ULL << num_planes_) - 1ULL);
     }
 
     // Tests conjunctive predicate mask: all bits in pos_mask must be 1, all in neg_mask must be 0.
     // Supports up to 64 attribute planes in compact bitmask representation.
     [[nodiscard]] inline bool MatchesMask(uint32_t entity, uint64_t pos_mask, uint64_t neg_mask) const noexcept {
+        if (entity >= num_entities_) {
+            return false;
+        }
+        const uint64_t valid_mask = ValidPlaneMask();
+        if ((pos_mask & ~valid_mask) != 0ULL) {
+            return false;
+        }
         const uint32_t word_off = entity >> 6;
         const uint64_t bit = 1ULL << (entity & 63u);
         uint64_t pm = pos_mask;
@@ -126,7 +140,7 @@ public:
                 return false;
             }
         }
-        uint64_t nm = neg_mask;
+        uint64_t nm = neg_mask & valid_mask;
         while (nm != 0ULL) {
             const uint32_t p = iwcoj_detail::Ctz64(nm);
             nm &= (nm - 1ULL);
@@ -139,9 +153,11 @@ public:
 
     template <typename Fn>
     inline void ForEachMatchingPos(uint64_t pos_mask, uint64_t neg_mask, Fn&& fn) const {
-        if (pos_mask == 0ULL || num_entities_ == 0u) {
+        const uint64_t valid_mask = ValidPlaneMask();
+        if (pos_mask == 0ULL || num_entities_ == 0u || (pos_mask & ~valid_mask) != 0ULL) {
             return;
         }
+        neg_mask &= valid_mask;
         const uint32_t p0 = iwcoj_detail::Ctz64(pos_mask);
         const uint64_t rem_pos = pos_mask & (pos_mask - 1ULL);
         const size_t p0_l1_base = static_cast<size_t>(p0) * l1_words_per_plane_;
@@ -209,18 +225,22 @@ public:
 
     // Combined monotone epoch of all transitions that could turn MatchesMask(e, pos, neg) from false -> true.
     [[nodiscard]] inline uint64_t MonotoneTrueEpoch(uint64_t pos_mask, uint64_t neg_mask) const noexcept {
+        const uint64_t valid_mask = ValidPlaneMask();
+        if ((pos_mask & ~valid_mask) != 0ULL) {
+            return 0ULL;
+        }
         uint64_t acc = 0ULL;
         uint64_t pm = pos_mask;
         while (pm != 0ULL) {
             const uint32_t p = iwcoj_detail::Ctz64(pm);
             pm &= (pm - 1ULL);
-            acc += plane_set_epoch_[p]; // 0 -> 1 can satisfy positive literal
+            acc += plane_set_epoch_[p];
         }
-        uint64_t nm = neg_mask;
+        uint64_t nm = neg_mask & valid_mask;
         while (nm != 0ULL) {
             const uint32_t p = iwcoj_detail::Ctz64(nm);
             nm &= (nm - 1ULL);
-            acc += plane_clear_epoch_[p]; // 1 -> 0 can satisfy negative literal
+            acc += plane_clear_epoch_[p];
         }
         return acc;
     }
@@ -403,6 +423,10 @@ public:
     // and resets witness caches & materialized counts to match current graph state.
     void SetTrianglePredicate(const IwcojPredSpec& spec) {
         pred_ = spec;
+        const uint64_t valid_mask = attrs_.ValidPlaneMask();
+        pred_.x_neg &= valid_mask;
+        pred_.y_neg &= valid_mask;
+        pred_.z_neg &= valid_mask;
         InvalidateAllWitnesses();
         RebuildMaterializedTriangleCounts();
     }
@@ -419,6 +443,11 @@ public:
         if (a.empty() || b.empty()) {
             return;
         }
+        const uint64_t valid_mask = attrs_.ValidPlaneMask();
+        if ((pos_mask & ~valid_mask) != 0ULL) {
+            return;
+        }
+        neg_mask &= valid_mask;
         const std::vector<uint32_t>& small = (a.size() <= b.size()) ? a : b;
         const std::vector<uint32_t>& large = (a.size() <= b.size()) ? b : a;
         const uint32_t* s_ptr = small.data();
@@ -453,6 +482,11 @@ public:
         if (a.empty() || b.empty()) {
             return 0xFFFFFFFFu;
         }
+        const uint64_t valid_mask = attrs_.ValidPlaneMask();
+        if ((pos_mask & ~valid_mask) != 0ULL) {
+            return 0xFFFFFFFFu;
+        }
+        neg_mask &= valid_mask;
         const std::vector<uint32_t>& small = (a.size() <= b.size()) ? a : b;
         const std::vector<uint32_t>& large = (a.size() <= b.size()) ? b : a;
         const uint32_t* s_ptr = small.data();

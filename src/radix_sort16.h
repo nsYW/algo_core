@@ -34,13 +34,13 @@ inline void InsertionSortKeyVal16(KeyVal16* a, size_t n) noexcept {
 // O(N) 4-pass 8-bit LSD Radix Sort on signed int32_t key (XOR 0x80000000 -> unsigned order),
 // skipping any constant byte passes + tie-breaking equal keys by uint64_t val ascending.
 inline void RadixSortKeyVal16Sequential(KeyVal16* a, size_t n, std::vector<KeyVal16>& tmp) {
-    if (n <= 1u) return;
+    if (!a || n <= 1u) return;
     if (n <= 32u) {
         InsertionSortKeyVal16(a, n);
         return;
     }
-    if (n < 192u) {
-        std::sort(a, a + n, KeyVal16Less);
+    if (n < 192u || n > 0xFFFFFFFFu) {
+        std::stable_sort(a, a + n, KeyVal16Less);
         return;
     }
 
