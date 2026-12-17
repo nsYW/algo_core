@@ -3,32 +3,18 @@
 #include "algo_bit_ops.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <vector>
-
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
 
 namespace algo_core {
 
 namespace detail {
 
 [[nodiscard]] inline uint32_t FloorLog2U32(uint32_t x) noexcept {
-    if (x <= 1u) return 0u;
-#if defined(_MSC_VER)
-    unsigned long idx = 0ul;
-    _BitScanReverse(&idx, static_cast<unsigned long>(x));
-    return static_cast<uint32_t>(idx);
-#elif defined(__GNUC__) || defined(__clang__)
-    return 31u - static_cast<uint32_t>(__builtin_clz(x));
-#else
-    uint32_t r = 0u;
-    while (x >>= 1u) ++r;
-    return r;
-#endif
+    return (x <= 1u) ? 0u : (static_cast<uint32_t>(std::bit_width(x)) - 1u);
 }
 
 } // namespace detail
@@ -164,6 +150,10 @@ public:
         rmq_stride_     = 0u;
         core_count_     = 0;
         pendant_count_  = 0;
+        is_core_.clear();
+        core_root_.clear();
+        pendant_dist_.clear();
+        pendant_parent_.clear();
     }
 
     template <typename DstT>
@@ -329,7 +319,7 @@ public:
                                    int32_t* out_core_count = nullptr,
                                    int32_t* out_pendant_count = nullptr) {
         if (n <= 0 || !row_ptr || !out_is_core || !out_core_root || !out_pendant_dist) return;
-        if (row_ptr[n] > 0 && !col_idx) return;
+        if (row_ptr[n] < 0 || (row_ptr[n] > 0 && !col_idx)) return;
         const size_t un = static_cast<size_t>(n);
         std::vector<int32_t> deg(un, 0);
         std::vector<int32_t> queue;
@@ -354,6 +344,9 @@ public:
     }
 
     [[nodiscard]] CoreTreeInfo GetCoreTreeInfo() const noexcept {
+        if (core_count_ + pendant_count_ == 0) {
+            return CoreTreeInfo{};
+        }
         return CoreTreeInfo{
             is_core_.empty() ? nullptr : is_core_.data(),
             core_root_.empty() ? nullptr : core_root_.data(),
@@ -449,6 +442,7 @@ public:
 
     [[nodiscard]] int32_t PendantTreeDist(int32_t u, int32_t v) const noexcept {
         if (u < 0 || u >= num_nodes_ || v < 0 || v >= num_nodes_) return -1;
+        if (static_cast<size_t>(u) >= is_core_.size() || static_cast<size_t>(v) >= is_core_.size()) return -1;
         if (u == v) return 0;
         if (core_root_[static_cast<size_t>(u)] != core_root_[static_cast<size_t>(v)]) return -1;
         const int32_t lca = LcaBctUnchecked(u, v);
@@ -499,16 +493,16 @@ public:
         return (x >= 0 && x < num_bct_nodes_) ? bct_depth_[static_cast<size_t>(x)] : -1;
     }
     [[nodiscard]] bool IsCoreVertex(int32_t u) const noexcept {
-        return (u >= 0 && u < num_nodes_) && is_core_[static_cast<size_t>(u)] != 0u;
+        return u >= 0 && static_cast<size_t>(u) < is_core_.size() && is_core_[static_cast<size_t>(u)] != 0u;
     }
     [[nodiscard]] int32_t CoreRoot(int32_t u) const noexcept {
-        return (u >= 0 && u < num_nodes_) ? core_root_[static_cast<size_t>(u)] : -1;
+        return (u >= 0 && static_cast<size_t>(u) < is_core_.size()) ? core_root_[static_cast<size_t>(u)] : -1;
     }
     [[nodiscard]] int32_t PendantDist(int32_t u) const noexcept {
-        return (u >= 0 && u < num_nodes_) ? pendant_dist_[static_cast<size_t>(u)] : -1;
+        return (u >= 0 && static_cast<size_t>(u) < is_core_.size()) ? pendant_dist_[static_cast<size_t>(u)] : -1;
     }
     [[nodiscard]] int32_t PendantParent(int32_t u) const noexcept {
-        return (u >= 0 && u < num_nodes_) ? pendant_parent_[static_cast<size_t>(u)] : -1;
+        return (u >= 0 && static_cast<size_t>(u) < is_core_.size()) ? pendant_parent_[static_cast<size_t>(u)] : -1;
     }
     [[nodiscard]] int32_t CoreCount() const noexcept { return core_count_; }
     [[nodiscard]] int32_t PendantCount() const noexcept { return pendant_count_; }
@@ -735,7 +729,11 @@ private:
 
     template <typename DstT>
     void BuildCoreTreeInternal(int32_t n, const int32_t* row_ptr, const DstT* col_idx) {
-        if (n <= 0 || !row_ptr) {
+        if (n <= 0 || !row_ptr || row_ptr[n] < 0 || (row_ptr[n] > 0 && !col_idx)) {
+            is_core_.clear();
+            core_root_.clear();
+            pendant_dist_.clear();
+            pendant_parent_.clear();
             core_count_ = 0;
             pendant_count_ = 0;
             return;

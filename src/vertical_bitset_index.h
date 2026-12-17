@@ -198,7 +198,7 @@ public:
                 const uint64_t* const v_block =
                     attr_bits_.data() + idx * static_cast<size_t>(rw) + static_cast<size_t>(word_base);
                 while (touch != 0ULL) {
-                    const uint32_t j = Ctz64(touch);
+                    const uint32_t j = ::eng::algo::bits::Ctz64(touch);
                     touch &= (touch - 1ULL);
                     const uint64_t rem = block_alive[j] & ~v_block[j];
                     block_alive[j] = rem;
@@ -209,12 +209,12 @@ public:
             }
 
             while (sb_mask != 0ULL) {
-                const uint32_t j = Ctz64(sb_mask);
+                const uint32_t j = ::eng::algo::bits::Ctz64(sb_mask);
                 sb_mask &= (sb_mask - 1ULL);
                 uint64_t m = block_alive[j];
                 const uint32_t rule_base = (word_base + j) << 6;
                 while (m != 0ULL) {
-                    const uint32_t bit = Ctz64(m);
+                    const uint32_t bit = ::eng::algo::bits::Ctz64(m);
                     m &= (m - 1ULL);
                     out_rule_ids.push_back(rule_base | bit);
                 }
@@ -231,10 +231,6 @@ private:
         uint32_t attr_id    = 0u;
         uint32_t rule_count = 0u;
     };
-
-    [[nodiscard]] static __forceinline uint32_t Ctz64(uint64_t x) noexcept {
-        return ::eng::algo::bits::Ctz64(x);
-    }
 
     uint32_t                           num_rules_       = 0u;
     uint32_t                           num_rule_words_  = 0u;

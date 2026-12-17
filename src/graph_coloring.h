@@ -211,7 +211,7 @@ inline void ComputeDistance1Coloring(int32_t n,
         out.color_offsets.assign(1u, 0);
         return;
     }
-    if (row_ptr[n] > 0 && !col_idx) {
+    if (row_ptr[n] < 0 || (row_ptr[n] > 0 && !col_idx)) {
         out.color_offsets.assign(1u, 0);
         return;
     }
@@ -266,7 +266,7 @@ inline void ComputeDistance2Coloring(int32_t n,
         out.color_offsets.assign(1u, 0);
         return;
     }
-    if (row_ptr[n] > 0 && !col_idx) {
+    if (row_ptr[n] < 0 || (row_ptr[n] > 0 && !col_idx)) {
         out.color_offsets.assign(1u, 0);
         return;
     }
@@ -328,7 +328,7 @@ template <typename DstT>
                                                int32_t num_colors) noexcept {
     if (n == 0) return num_colors == 0;
     if (n < 0 || !row_ptr || !vertex_color || num_colors <= 0) return false;
-    if (row_ptr[n] > 0 && !col_idx) return false;
+    if (row_ptr[n] < 0 || (row_ptr[n] > 0 && !col_idx)) return false;
 
     for (int32_t u = 0; u < n; ++u) {
         const int32_t cu = vertex_color[u];
@@ -364,7 +364,7 @@ template <typename DstT>
                                                int32_t num_colors) {
     if (n == 0) return num_colors == 0;
     if (n < 0 || !row_ptr || !vertex_color || num_colors <= 0) return false;
-    if (row_ptr[n] > 0 && !col_idx) return false;
+    if (row_ptr[n] < 0 || (row_ptr[n] > 0 && !col_idx)) return false;
 
     for (int32_t u = 0; u < n; ++u) {
         if (vertex_color[u] < 0 || vertex_color[u] >= num_colors) return false;
