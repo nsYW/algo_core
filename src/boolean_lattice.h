@@ -33,7 +33,7 @@ inline void CopyElements(T* dst, const T* src, size_t n) noexcept {
     std::memmove(dst, src, n * sizeof(T));
 }
 
-} // namespace detail
+}
 
 template <LatticeArithmetic T>
 inline bool FastZetaSubset(T* a, uint32_t d) noexcept {
@@ -295,7 +295,7 @@ inline bool AndConvolution(std::span<const T> a, std::span<const T> b, std::span
     return AndConvolution(a.data(), b.data(), out.data(), d);
 }
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::kMaxLatticeDim;
@@ -307,4 +307,4 @@ using ::algo_core::OrConvolutionInPlace;
 using ::algo_core::AndConvolutionInPlace;
 using ::algo_core::OrConvolution;
 using ::algo_core::AndConvolution;
-} // namespace eng::algo
+}

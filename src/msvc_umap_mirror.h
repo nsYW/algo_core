@@ -53,9 +53,6 @@ class MsvcStringMapMirror {
 
     static constexpr uint32_t kReaderShards = 64u;
 
-    // Heap-allocated 64-byte cache-line-spaced reader shards to eliminate MESI
-    // cache-line bouncing across 16-32 concurrent TryFind() reader threads while
-    // keeping MsvcStringMapMirror itself free of over-aligned stack/TLS members.
     struct alignas(64) ReaderShard {
         std::atomic<uint64_t> active{0ULL};
         uint8_t               pad[56]{};
@@ -234,7 +231,6 @@ class MsvcStringMapMirror {
         }
         cur_.store(snap, std::memory_order_release);
 
-        // Opportunistically reclaim retired snapshots via QSBR memory barrier flush.
         if (!retired_.empty()) {
             FlushReaderMemoryBarriers();
             if (AllReadersDrained()) {
@@ -311,11 +307,9 @@ public:
                 retired_.push_back(cur);
                 cur = nullptr;
             } catch (...) {
-                // Keep cur locally so we still reclaim it once readers drain.
             }
         }
-        // Flush write buffers across all cores so every in-flight reader has either
-        // incremented its shard counter or will observe cur_ == nullptr, then drain.
+        // Flush write buffers so in-flight readers either bumped shard count or observe cur_ == nullptr.
         if (cur != nullptr || !retired_.empty()) {
             FlushReaderMemoryBarriers();
             constexpr uint32_t kPauseSpins = 64u;

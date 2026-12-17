@@ -1,11 +1,4 @@
 #pragma once
-// Bit-Parallel Supernode Connectivity & Exact 2-Hop Pruned Landmark Labeling (PLL).
-// Book 23 Sec 5.2 + Late-Game Entity-Scaling Architecture:
-//   1. SupernodeBitsetConnectivity: L1-resident 64-bit word bit-parallel BFS component labeling
-//      for dynamic passable subgraphs (replaces scalar Union-Find on 1000+ star Stellaris graphs).
-//   2. PrunedLandmarkLabeling2Hop : Akiba-Iwata-Yoshida exact 2-hop hub distance oracle
-//      (degree-ordered pruned Dijkstra/BFS; ~150-350 KB on 1000-star galaxy, 40-80 ns exact Query).
-// Strictly deterministic, baseline SSE2, zero alignas(>=16) on stack, zero heap allocs on query.
 
 #include "algo_bit_ops.h"
 
@@ -23,14 +16,12 @@ namespace detail {
     return ::eng::algo::bits::Ctz64(x);
 }
 
-} // namespace detail
+}
 
-// L1-resident bit-parallel connected-component labeler for sparse undirected graphs
-// with per-query passable vertex masks and dynamic country-gated bypass/hub edges.
 class SupernodeBitsetConnectivity {
 public:
     static constexpr int32_t kMaxNodes = 2048;
-    static constexpr int32_t kMaxWords = kMaxNodes / 64; // 32 words = 256 bytes
+    static constexpr int32_t kMaxWords = kMaxNodes / 64;
 
     void Clear() noexcept {
         num_nodes_ = 0;
@@ -40,7 +31,6 @@ public:
         adj_bits_.clear();
     }
 
-    // Build static hyperlane adjacency (CSR + compact word-bitset when n <= kMaxNodes).
     template <typename DstT>
     void BuildFromCsr(int32_t num_nodes,
                       const int32_t* hl_off,
@@ -78,10 +68,6 @@ public:
     [[nodiscard]] bool Ready() const noexcept { return num_nodes_ > 0; }
     [[nodiscard]] int32_t NumNodes() const noexcept { return num_nodes_; }
 
-    // Label all connected components of `passable_mask` (with optional dynamic extra edges per node)
-    // in bit-parallel BFS. Writes exact component root IDs into `out_comp[0..total_nodes-1]`.
-    // `extra_neighbors_fn(int32_t u, auto&& visit_v)` invokes `visit_v(int32_t v)` for each
-    // dynamic bypass / hub neighbor of `u`.
     template <typename ExtraAdjFn>
     void LabelComponents(int32_t total_nodes,
                          bool allow_hl,
@@ -151,8 +137,6 @@ public:
         (void)frontier;
     }
 
-    // Fast single-pair reachability query on static hyperlane graph under a live passable bitmask
-    // (early-exits immediately as soon as `goal` is reached — typical < 1.5 us on 1000 stars!).
     [[nodiscard]] bool IsReachableBitset(int32_t start,
                                          int32_t goal,
                                          const uint64_t* pass_bits) const noexcept {
@@ -199,9 +183,6 @@ private:
     std::vector<uint64_t> adj_bits_;
 };
 
-// Exact 2-Hop Pruned Landmark Labeling (Akiba-Iwata-Yoshida PLL) for undirected
-// non-negative weighted graphs (e.g. Stellaris galaxy hyperlane + gateway lower-bound graph).
-// Guarantees 100% exact shortest-path distance in O(|L(u)| + |L(v)|) sorted-merge (~40-80 ns).
 class PrunedLandmarkLabeling2Hop {
 public:
     static constexpr int64_t kInf = (std::numeric_limits<int64_t>::max)() >> 2;
@@ -227,8 +208,6 @@ public:
     [[nodiscard]] int32_t NumNodes() const noexcept { return num_nodes_; }
     [[nodiscard]] size_t TotalLabelEntries() const noexcept { return labels_.size(); }
 
-    // Build exact 2-hop labels from symmetric/undirected weighted CSR adjacency.
-    // Note: Only call on non-negative undirected graphs (w >= 0).
     void BuildUndirected(int32_t num_nodes,
                          const std::vector<int32_t>& adj_off,
                          const std::vector<WeightedEdge>& adj_edges) noexcept {
@@ -238,7 +217,6 @@ public:
         }
         num_nodes_ = num_nodes;
 
-        // Deterministic degree-descending hub ordering (tie-break by vertex ID)
         std::vector<int32_t> order(static_cast<size_t>(num_nodes));
         for (int32_t i = 0; i < num_nodes; ++i) order[static_cast<size_t>(i)] = i;
         std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) noexcept {
@@ -255,7 +233,6 @@ public:
         std::vector<uint32_t> hub_gen(static_cast<size_t>(num_nodes), 0u);
         uint32_t cur_gen = 0u;
 
-        // Minimal binary min-heap for deterministic pruned Dijkstra
         struct HeapItem {
             int64_t d;
             int32_t u;
@@ -300,7 +277,6 @@ public:
             const int32_t root = order[static_cast<size_t>(rank)];
             ++cur_gen;
 
-            // Scatter root's existing hub labels into O(1) lookup array `hub_dist`
             for (const auto& le : tmp_labels[static_cast<size_t>(root)]) {
                 hub_dist[le.hub_rank] = le.dist;
                 hub_gen[le.hub_rank]  = cur_gen;
@@ -317,7 +293,6 @@ public:
                 const int64_t d = cur.d;
                 if (d > dist[static_cast<size_t>(u)]) continue;
 
-                // Pruned check: does an already-computed hub path from `root` to `u` have length <= d?
                 bool pruned = false;
                 for (const auto& le : tmp_labels[static_cast<size_t>(u)]) {
                     if (hub_gen[le.hub_rank] == cur_gen) {
@@ -348,7 +323,6 @@ public:
             }
         }
 
-        // Flatten into contiguous CSR label buffer for L1/L2 cache locality
         label_off_.resize(static_cast<size_t>(num_nodes) + 1u);
         size_t total = 0u;
         for (int32_t u = 0; u < num_nodes; ++u) {
@@ -367,7 +341,6 @@ public:
         }
     }
 
-    // Exact shortest-path distance query via sorted-merge on ascending hub_rank (~40-80 ns).
     [[nodiscard]] __forceinline int64_t Query(int32_t u, int32_t v) const noexcept {
         if (u < 0 || u >= num_nodes_ || v < 0 || v >= num_nodes_) return kInf;
         if (u == v) return 0LL;
@@ -398,4 +371,4 @@ private:
     std::vector<HubEntry> labels_;
 };
 
-} // namespace algo_core
+}

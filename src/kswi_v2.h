@@ -17,7 +17,7 @@ namespace kswi_detail {
 using ::eng::algo::bits::Ctz64;
 using ::eng::algo::bits::Popcount64Swar;
 
-} // namespace kswi_detail
+}
 
 class alignas(8) HierBitset {
 public:
@@ -26,7 +26,6 @@ public:
     HierBitset() = default;
     explicit HierBitset(uint32_t num_bits) { Resize(num_bits); }
 
-    // Dynamic growth preserves existing bits without clearing them.
     void Resize(uint32_t new_num_bits) {
         const uint32_t new_l1 = (new_num_bits == 0u) ? 0u : (((new_num_bits - 1u) >> 6) + 1u);
         const uint32_t new_l0 = (new_l1 == 0u) ? 0u : (((new_l1 - 1u) >> 6) + 1u);
@@ -37,7 +36,6 @@ public:
         num_bits_ = new_num_bits;
 
         if (new_num_bits < old_num_bits) {
-            // Clear tail bits beyond new_num_bits and rebuild affected L0 summary
             if (new_l1 > 0u) {
                 const uint32_t rem = new_num_bits & 63u;
                 if (rem != 0u) {
@@ -209,7 +207,6 @@ public:
     void Resize(uint32_t rows, uint32_t cols) {
         rows_ = rows;
         cols_ = cols;
-        // Pad stride_words to multiple of 4 uint64_t (256-bit friendly) when non-empty
         const uint32_t raw_words = (cols == 0u) ? 0u : (((cols - 1u) >> 6) + 1u);
         stride_words_            = (raw_words == 0u) ? 0u : ((raw_words + 3u) & ~3u);
         l0_stride_words_         = (stride_words_ == 0u) ? 0u : (((stride_words_ - 1u) >> 6) + 1u);
@@ -225,7 +222,6 @@ public:
         ++topology_epoch_;
     }
 
-    // O(1) zero-memset global invalidation of all rows.
     void InvalidateAll() noexcept {
         ++global_rel_epoch_;
         if (global_rel_epoch_ == 0ULL) {
@@ -242,7 +238,6 @@ public:
         }
     }
 
-    // Clears row across all 4 planes and stamps it valid for current global_rel_epoch_.
     void ValidateRow(uint32_t row) noexcept {
         if (row >= rows_) return;
         const size_t p_off  = static_cast<size_t>(row) * stride_words_;
@@ -262,7 +257,6 @@ public:
         return row < rows_ && row_epoch_[row] == global_rel_epoch_;
     }
 
-    // Validates row if stale, sets (plane, row, col); returns true on empty -> non-empty transition.
     bool Set(uint32_t plane, uint32_t row, uint32_t col) noexcept {
         if (plane >= kPlanes || row >= rows_ || col >= cols_) return false;
         if (row_epoch_[row] != global_rel_epoch_) {
@@ -275,7 +269,6 @@ public:
         return !was_any;
     }
 
-    // Clears (plane, row, col). Returns true if row transitioned from non-empty -> empty.
     bool Clear(uint32_t plane, uint32_t row, uint32_t col) noexcept {
         if (plane >= kPlanes || row >= rows_ || col >= cols_) return false;
         if (row_epoch_[row] != global_rel_epoch_) {
@@ -292,7 +285,6 @@ public:
         return was_any && !RowAnyUnchecked(plane, row);
     }
 
-    // Fast single-bit lookup: returns -1 if out of bounds or row epoch stale, else 0 or 1.
     [[nodiscard]] int32_t QueryFast(uint32_t plane, uint32_t row, uint32_t col) const noexcept {
         if (plane >= kPlanes || row >= rows_ || col >= cols_ || row_epoch_[row] != global_rel_epoch_) {
             return -1;
@@ -301,7 +293,6 @@ public:
         return static_cast<int32_t>((word >> (col & 63u)) & 1ULL);
     }
 
-    // Existence predicate (exists b: R^(plane)[row, b] == 1): -1 if stale, 0 or 1 otherwise.
     [[nodiscard]] int32_t RowAny(uint32_t plane, uint32_t row) const noexcept {
         if (plane >= kPlanes || row >= rows_ || row_epoch_[row] != global_rel_epoch_) {
             return -1;
@@ -310,8 +301,6 @@ public:
         return RowAnyUnchecked(plane, row) ? 1 : 0;
     }
 
-    // O(1) L0-filtered semi-join existence check between two rows across planes.
-    // Returns -1 if either row is stale/out-of-bounds, 0 if disjoint, 1 if intersecting.
     [[nodiscard]] int32_t QueryRowAnd(uint32_t plane_a, uint32_t row_a,
                                       uint32_t plane_b, uint32_t row_b) const noexcept {
         if (plane_a >= kPlanes || plane_b >= kPlanes ||
@@ -339,8 +328,6 @@ public:
         return 0;
     }
 
-    // O(1) L0-filtered semi-join existence check between a matrix row and a HierBitset.
-    // Returns -1 if row is stale/out-of-bounds, 0 if disjoint, 1 if intersecting.
     [[nodiscard]] int32_t QueryRowAnd(uint32_t plane, uint32_t row,
                                       const HierBitset& filter) const noexcept {
         if (plane >= kPlanes || row >= rows_ || row_epoch_[row] != global_rel_epoch_) {
@@ -371,7 +358,6 @@ public:
         return 0;
     }
 
-    // Materialize ascending column IDs of (row_a & row_b). Returns -1 if stale, else count.
     [[nodiscard]] int32_t QueryRowAndCollect(uint32_t plane_a, uint32_t row_a,
                                              uint32_t plane_b, uint32_t row_b,
                                              uint32_t* out_cols, uint32_t max_out) const noexcept {
@@ -407,7 +393,6 @@ public:
         return static_cast<int32_t>(emitted);
     }
 
-    // Materialize ascending column IDs of (row & filter). Returns -1 if stale, else count.
     [[nodiscard]] int32_t QueryRowAndCollect(uint32_t plane, uint32_t row,
                                              const HierBitset& filter,
                                              uint32_t* out_cols, uint32_t max_out) const noexcept {
@@ -513,7 +498,6 @@ public:
         compact_thresh_ = (thresh == 0u) ? 64u : thresh;
     }
 
-    // Build sorted immutable base CSR from directed edges (deduplicating (u,v)).
     void BuildBase(uint32_t num_nodes, const std::vector<BaseEdge>& edges) {
         num_nodes_ = num_nodes;
         row_ptr_.assign(static_cast<size_t>(num_nodes_) + 1u, 0u);
@@ -566,7 +550,6 @@ public:
         }
     }
 
-    // Grow node capacity dynamically without touching existing base CSR edges.
     void EnsureNodeCount(uint32_t new_num_nodes) {
         if (new_num_nodes <= num_nodes_) return;
         const uint32_t total_edges = row_ptr_.empty() ? 0u : row_ptr_.back();
@@ -578,7 +561,6 @@ public:
         ++topology_epoch_;
     }
 
-    // O(1) epoch-stamped edge insertion into delta overlay.
     void AddEdge(uint32_t u, uint32_t v, uint8_t flags = kFlagHyperlane, bool auto_compact = true) {
         if (u >= num_nodes_ || v >= num_nodes_) {
             EnsureNodeCount(((u > v) ? u : v) + 1u);
@@ -593,7 +575,6 @@ public:
         }
     }
 
-    // O(1) epoch-stamped edge removal into delta overlay.
     void RemoveEdge(uint32_t u, uint32_t v, bool auto_compact = true) {
         if (u >= num_nodes_ || v >= num_nodes_) return;
         ++topology_epoch_;
@@ -609,9 +590,6 @@ public:
         return ((has_delta_bits_[u >> 6] >> (u & 63u)) & 1ULL) != 0ULL;
     }
 
-    // Deterministic strictly ascending neighbor iteration.
-    // Fast path (HasDelta(u) == false): zero-copy direct slice scan of base CSR.
-    // Fn signature: void(uint32_t v, uint8_t flags)
     template <typename Fn>
     void ForEachNeighbor(uint32_t u, Fn&& fn) const {
         if (u >= num_nodes_) return;
@@ -627,7 +605,6 @@ public:
             return;
         }
 
-        // Collect deltas for u, keeping highest-epoch op per distinct v in ascending v order.
         std::vector<DeltaEdge> local;
         for (const auto& d : delta_buf_) {
             if (d.u == u) {
@@ -642,7 +619,7 @@ public:
         size_t collapsed = 0u;
         for (size_t i = 0u; i < local.size(); ++i) {
             if (collapsed > 0u && local[collapsed - 1u].v == local[i].v) {
-                local[collapsed - 1u] = local[i]; // higher epoch overwrites earlier op
+                local[collapsed - 1u] = local[i];
             } else {
                 local[collapsed++] = local[i];
             }
@@ -665,7 +642,6 @@ public:
                 }
                 ++di;
             } else {
-                // Delta overrides base edge
                 if (local[di].op == kOpAdd) {
                     fn(dv, local[di].flags);
                 }
@@ -687,7 +663,6 @@ public:
         }
     }
 
-    // Deterministic compaction of all pending DeltaEdges into the immutable base CSR.
     void Compact() {
         if (delta_buf_.empty()) return;
 
@@ -715,7 +690,6 @@ public:
         }
     }
 
-    // O(1)-clear timestamp visit flags for BFS/DFS traversals
     void BeginVisitEpoch() noexcept {
         ++ts_epoch_;
         if (ts_epoch_ == 0u) {
@@ -765,24 +739,23 @@ struct alignas(8) KswiRuleBlockStateV2 {
     static constexpr uint8_t kFlagDegraded   = 1u << 2;
     static constexpr uint8_t kFlagRelBridge  = 1u << 3;
 
-    uint64_t fired_mask        = 0ULL;             // +0  (8 B): fired 64-entity bitmask
-    uint64_t hot_mask          = 0ULL;             // +8  (8 B): 2x hysteresis peeled outliers H
-    int64_t  bulk_slack        = 0LL;              // +16 (8 B): masked minimax slack s of B \ H
-    uint32_t cur_epoch         = 1u;               // +24 (4 B): monotone lazy alarm epoch
-    uint32_t rule_id           = 0u;               // +28 (4 B)
-    uint32_t tile_id           = 0u;               // +32 (4 B): L0=0 / L1=region_id / L2=tile_id
-    uint32_t hot_list_slot     = kKswiInvalidSlot; // +36 (4 B): O(1) hot-peel table slot
-    int16_t  dom_cond          = -1;               // +40 (2 B): >=0 dominant single cond; -1 multi
-    uint16_t bool_witness_a    = kKswiInvalidWit;  // +42 (2 B): primary SAT watched literal
-    uint16_t bool_witness_b    = kKswiInvalidWit;  // +44 (2 B): secondary SAT watched literal
-    uint8_t  tier              = kTierL0Global;    // +46 (1 B): 0=L0, 1=L1 16-Tile, 2=L2 64-Tile
-    uint8_t  flags             = 0u;               // +47 (1 B): kFlag*
-    uint64_t last_alarm_clock  = 0ULL;             // +48 (8 B): drift clock at horizon arming
-    uint32_t watcher_list_head = kKswiInvalidSlot; // +56 (4 B): intrusive arena watcher list head
-    uint16_t bloom_group_id    = 0u;               // +60 (2 B): high-cardinality bloom group ID
-    uint16_t split_child_cnt   = 0u;               // +62 (2 B): L0/L1 lazy split child count
+    uint64_t fired_mask        = 0ULL;
+    uint64_t hot_mask          = 0ULL;
+    int64_t  bulk_slack        = 0LL;
+    uint32_t cur_epoch         = 1u;
+    uint32_t rule_id           = 0u;
+    uint32_t tile_id           = 0u;
+    uint32_t hot_list_slot     = kKswiInvalidSlot;
+    int16_t  dom_cond          = -1;
+    uint16_t bool_witness_a    = kKswiInvalidWit;
+    uint16_t bool_witness_b    = kKswiInvalidWit;
+    uint8_t  tier              = kTierL0Global;
+    uint8_t  flags             = 0u;
+    uint64_t last_alarm_clock  = 0ULL;
+    uint32_t watcher_list_head = kKswiInvalidSlot;
+    uint16_t bloom_group_id    = 0u;
+    uint16_t split_child_cnt   = 0u;
 
-    // Check whether the kinetic drift clock is still strictly inside the safe slack horizon.
     [[nodiscard]] bool IsKineticSafe(uint64_t current_drift_clock) const noexcept {
         if ((flags & kFlagDegraded) != 0u || (flags & kFlagSleepNum) == 0u || bulk_slack <= 0LL) {
             return false;
@@ -794,7 +767,6 @@ struct alignas(8) KswiRuleBlockStateV2 {
         return elapsed < static_cast<uint64_t>(bulk_slack);
     }
 
-    // Arm a new kinetic sleep horizon for the bulk set B \ H.
     void ArmKineticHorizon(int64_t new_bulk_slack, uint64_t current_drift_clock,
                            int16_t dominant_cond = -1) noexcept {
         bulk_slack       = new_bulk_slack;
@@ -812,9 +784,6 @@ struct alignas(8) KswiRuleBlockStateV2 {
         return tier < kTierL2Tile64;
     }
 
-    // Compute child count for next 3-level lazy split step:
-    //   L0 Global       -> L1 16-Tile Regions (ceil(total_tiles / 16))
-    //   L1 16-Tile Reg  -> L2 64-Entity Tiles (up to 16 tiles in this region)
     [[nodiscard]] uint16_t ComputeSplitChildCount(uint32_t total_tiles) const noexcept {
         if (tier == kTierL0Global) {
             const uint32_t regions = (total_tiles + 15u) >> 4;
@@ -829,7 +798,6 @@ struct alignas(8) KswiRuleBlockStateV2 {
         return 0u;
     }
 
-    // Record lazy split transition from L0 -> L1 or L1 -> L2, returning child tier.
     bool BeginLazySplit(uint32_t total_tiles, uint8_t& out_child_tier, uint16_t& out_child_cnt) noexcept {
         if (!CanLazySplit()) {
             out_child_tier = tier;
@@ -847,4 +815,4 @@ struct alignas(8) KswiRuleBlockStateV2 {
 static_assert(sizeof(KswiRuleBlockStateV2) == 64u && alignof(KswiRuleBlockStateV2) == 8u,
               "KswiRuleBlockStateV2 must be 64 bytes with 8-byte alignment");
 
-} // namespace eng::algo
+}

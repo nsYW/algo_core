@@ -61,8 +61,6 @@ struct WitnessCacheStats {
     uint64_t verify_mismatches = 0u;
 };
 
-// Fixed power-of-2 direct-mapped existential witness cache (`exists x in S: P(x)`).
-// fallback_find_fn returns std::optional<WitnessT> or bool(WitnessT& out); bump_epoch() clears on wrap to 0.
 template <
     typename KeyT,
     typename WitnessT,
@@ -279,7 +277,6 @@ public:
         return false;
     }
 
-    // Audit verifier: executes both cached path and fallback_find_fn(), counting/repairing mismatches.
     template <typename VerifyFn, typename FallbackFn>
     [[nodiscard]] bool query_verified(
         const KeyT& key, VerifyFn&& verify_witness_fn, FallbackFn&& fallback_find_fn) {
@@ -334,10 +331,10 @@ public:
     }
 };
 
-} // namespace algo
+}
 
 namespace eng::algo {
 using ::algo::DefaultWitnessHasher;
 using ::algo::WitnessCacheStats;
 using ::algo::WitnessCache;
-} // namespace eng::algo
+}

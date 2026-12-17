@@ -10,7 +10,7 @@ namespace eng::algo {
 
 struct FlagHashEntry {
     uint32_t flag_id;
-    int32_t  index; // -1 = empty
+    int32_t  index;
 };
 
 struct FlagBloom256 {
@@ -187,4 +187,4 @@ inline __forceinline const uint8_t* ProbeFlagSlot(const FlagContainerSlot& slot,
     return FlagLinearScan<EntryStride, IdOffset>(data, count, flag_id);
 }
 
-} // namespace eng::algo
+}

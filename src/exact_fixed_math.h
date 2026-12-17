@@ -153,7 +153,6 @@ using ::eng::algo::ExactISqrt64;
     return false;
 }
 
-// Branchless lower_bound on sorted strided records with int32_t key at byte offset `key_off`.
 [[nodiscard]] ALGO_CORE_FORCEINLINE int32_t LowerBoundStridedInt32(
     const uint8_t* base, int32_t count, size_t stride, size_t key_off, int32_t key) noexcept {
     if (!base || count <= 0) {
@@ -174,7 +173,7 @@ using ::eng::algo::ExactISqrt64;
     return static_cast<int32_t>(lo + static_cast<size_t>(final_key < key));
 }
 
-} // namespace algo
+}
 
 namespace eng::algo {
 using ::algo::FixedDiv100kExact;
@@ -183,4 +182,4 @@ using ::algo::FixedDiv1000Exact32;
 using ::algo::SimdFindInt32_SSE2;
 using ::algo::SimdAnyOf3Int32_SSE2;
 using ::algo::LowerBoundStridedInt32;
-} // namespace eng::algo
+}

@@ -38,10 +38,8 @@ using ::eng::algo::bits::Popcount64Swar;
 #endif
 }
 
-} // namespace detail
+}
 
-// Wait-free O(1) correlated predicate profiling ring (8-byte aligned, zero heap alloc).
-// Bit i of masks[t] is 1 iff predicate i evaluated to TRUE (passed) on sample t.
 struct CorrelatedProfileRing {
     static constexpr uint32_t kRingSize      = 128u;
     static constexpr uint32_t kRingMask      = kRingSize - 1u;
@@ -100,8 +98,6 @@ struct CorrelatedProfileRing {
 };
 static_assert(alignof(CorrelatedProfileRing) <= 8u);
 
-// Exact conjunction ordering via SOS DP + Dirichlet-Smith mixture + Bellman DP (1 <= r <= 12).
-// Bit i of pass_masks[t] == 1 means predicate i passed.
 inline bool SolveExactConjunctionDP(uint32_t r,
                                     const uint64_t* pass_masks,
                                     uint32_t sample_count,
@@ -127,7 +123,6 @@ inline bool SolveExactConjunctionDP(uint32_t r,
         ++surv[m];
     }
 
-    // Superset Zeta Transform (SOS DP): surv[S] = sum_{M superset of S} freq[M].
     for (uint32_t i = 0u; i < r; ++i) {
         const uint32_t bit = 1u << i;
         for (uint32_t s = 0u; s < num_states; ++s) {
@@ -137,7 +132,6 @@ inline bool SolveExactConjunctionDP(uint32_t r,
         }
     }
 
-    // kappa == 0 uses exact integer surv[S]; otherwise Q24 Dirichlet-Smith convex mixture.
     uint32_t p_scaled[kMaxState];
     if (kappa == 0u && sample_count > 0u) {
         for (uint32_t s = 0u; s < num_states; ++s) {
@@ -151,7 +145,7 @@ inline bool SolveExactConjunctionDP(uint32_t r,
                     (static_cast<uint64_t>(surv[static_cast<size_t>(1u) << i]) * kQ24) /
                     static_cast<uint64_t>(sample_count);
             } else {
-                p_marg_q24[i] = kQ24 >> 1; // Neutral 0.5 prior when zero samples observed.
+                p_marg_q24[i] = kQ24 >> 1;
             }
         }
 
@@ -225,7 +219,6 @@ inline bool SolveExactConjunctionDP(uint32_t r,
     return SolveExactConjunctionDP(r, samples, count, weights, out_order, kappa, out_opt_cost_scaled);
 }
 
-// Conditional greedy 4-approx for 1 <= r <= 64 (up to 128 samples) via bit-sliced fail_col.
 inline bool SolveGreedyConjunction4Approx(uint32_t r,
                                           const uint64_t* pass_masks,
                                           uint32_t sample_count,
@@ -242,8 +235,6 @@ inline bool SolveGreedyConjunction4Approx(uint32_t r,
                                          ? (pass_masks + (sample_count - kMaxSamples))
                                          : pass_masks;
 
-    // Transpose horizontal pass_masks[t] into vertical fail_col[i][2].
-    // Bit t of fail_col[i] is 1 iff predicate i FAILED on sample t.
     uint64_t fail_col[kMaxR][2]{};
     uint32_t marg_fail[kMaxR]{};
 
@@ -295,7 +286,6 @@ inline bool SolveGreedyConjunction4Approx(uint32_t r,
                 continue;
             }
 
-            // Primary criterion: maximize conditional gain_i / w_i via exact cross-multiplication.
             const uint64_t lhs = g * best_w;
             const uint64_t rhs = best_gain * wi;
             if (lhs > rhs) {
@@ -304,7 +294,6 @@ inline bool SolveGreedyConjunction4Approx(uint32_t r,
                 best_w    = wi;
                 best_mf   = mf;
             } else if (lhs == rhs) {
-                // Secondary tie-break (also governs tail once alive == 0): marginal Smith ratio mf / w_i.
                 const uint64_t mlhs = mf * best_w;
                 const uint64_t mrhs = best_mf * wi;
                 if (mlhs > mrhs || (mlhs == mrhs && wi < best_w)) {
@@ -324,7 +313,6 @@ inline bool SolveGreedyConjunction4Approx(uint32_t r,
     return true;
 }
 
-// Monotone AND/OR expression tree over up to 8 leaf predicates (0..m-1).
 enum class BoolExprOp : uint8_t {
     Leaf = 0u,
     And  = 1u,
@@ -375,8 +363,6 @@ struct MonotoneBoolTree {
 
     void SetRoot(uint16_t root_id) noexcept { root = root_id; }
 
-    // Evaluates tree under ternary assignment state[i] in {0=False, 1=True, 2=Unknown}.
-    // Returns 0 (forced False), 1 (forced True), or 2 (undetermined).
     [[nodiscard]] uint8_t EvalTernary(const uint8_t* state, uint32_t m) const noexcept {
         if (nodes.empty() || root >= nodes.size()) return 0u;
         return EvalTernaryNode(root, state, m);
@@ -416,17 +402,15 @@ private:
     }
 };
 
-// Compact 8-byte adaptive decision DAG node (4-byte aligned, zero heap pointers).
 struct DecisionDagNode {
-    int8_t   pred_idx   = -1; // >= 0: test predicate pred_idx; -1: terminal constant
-    uint8_t  term_value = 0u; // 0 = FALSE, 1 = TRUE when pred_idx < 0
+    int8_t   pred_idx   = -1;
+    uint8_t  term_value = 0u;
     uint16_t on_false   = 0u;
     uint16_t on_true    = 0u;
 };
 static_assert(sizeof(DecisionDagNode) == 6u || sizeof(DecisionDagNode) == 8u);
 static_assert(alignof(DecisionDagNode) <= 8u);
 
-// Evaluates a compiled DecisionDagNode array against pass_mask, optionally accumulating cost.
 [[nodiscard]] inline bool EvalDecisionDag(const DecisionDagNode* dag,
                                           size_t dag_size,
                                           uint16_t root,
@@ -457,8 +441,6 @@ static_assert(alignof(DecisionDagNode) <= 8u);
     return false;
 }
 
-// Exact O(m * 3^m) ternary-state Bellman DP emitting a deduplicated DecisionDagNode array (1 <= m <= 8).
-// Base-3 digits d_i in {0=False, 1=True, 2=Unknown(*)}.
 inline bool SolveExactAdaptiveTreeDAG(uint32_t m,
                                       const MonotoneBoolTree& tree,
                                       const uint64_t* pass_masks,
@@ -469,7 +451,7 @@ inline bool SolveExactAdaptiveTreeDAG(uint32_t m,
                                       uint32_t kappa               = 4u,
                                       uint64_t* out_opt_cost_scaled = nullptr) {
     static constexpr uint32_t kMaxM      = 8u;
-    static constexpr uint32_t kMaxStates = 6561u; // 3^8
+    static constexpr uint32_t kMaxStates = 6561u;
     static constexpr uint64_t kQ24       = 1ULL << 24;
 
     out_dag.clear();
@@ -547,7 +529,6 @@ inline bool SolveExactAdaptiveTreeDAG(uint32_t m,
         }
     }
 
-    // Replacing digit 2 with 0 or 1 strictly decreases state index s.
     uint64_t dp[kMaxStates];
     int8_t   choice[kMaxStates];
     uint8_t  term_val[kMaxStates];
@@ -587,8 +568,8 @@ inline bool SolveExactAdaptiveTreeDAG(uint32_t m,
         term_val[s] = 0u;
     }
 
-    out_dag.push_back(DecisionDagNode{-1, 0u, 0u, 0u}); // node 0: FALSE
-    out_dag.push_back(DecisionDagNode{-1, 1u, 1u, 1u}); // node 1: TRUE
+    out_dag.push_back(DecisionDagNode{-1, 0u, 0u, 0u});
+    out_dag.push_back(DecisionDagNode{-1, 1u, 1u, 1u});
 
     std::vector<int32_t> state_to_node(static_cast<size_t>(num_states), -1);
 
@@ -608,7 +589,6 @@ inline bool SolveExactAdaptiveTreeDAG(uint32_t m,
             state_to_node[s] = static_cast<int32_t>(nf);
             return nf;
         }
-        // Deduplicate identical (pred_idx, on_false, on_true) nodes.
         for (size_t i = 2u; i < out_dag.size(); ++i) {
             if (out_dag[i].pred_idx == choice[s] &&
                 out_dag[i].on_false == nf &&
@@ -631,11 +611,6 @@ inline bool SolveExactAdaptiveTreeDAG(uint32_t m,
     return true;
 }
 
-// 4-Level Static Effect / Purity Lattice for Paradox Scripted Trigger Reordering (Book 23 Sec 3.2):
-//   P0_StrictPure          : read-only attribute/flag/constant check; freely reorderable
-//   P1_GuardDep            : depends on prerequisite guard bits in `prereq_masks[i]` (partial order)
-//   P2_TempWriteBarrier    : mutates temporary scope/event target; hard reordering barrier
-//   P3_OosSideEffectBarrier: PRNG / I/O / external state write; hard OOS reordering barrier
 enum class PredicatePurity : uint8_t {
     P0_StrictPure           = 0u,
     P1_GuardDep             = 1u,
@@ -643,8 +618,6 @@ enum class PredicatePurity : uint8_t {
     P3_OosSideEffectBarrier = 3u
 };
 
-// Partial-order-constrained exact conjunction SOS DP (1 <= r <= 12).
-// Predicate `i` may only be scheduled in state `s` when `(s & prereq_masks[i]) == prereq_masks[i]`.
 inline bool SolvePartialOrderConjunctionDP(uint32_t r,
                                            const uint64_t* pass_masks,
                                            uint32_t sample_count,
@@ -721,7 +694,7 @@ inline bool SolvePartialOrderConjunctionDP(uint32_t r,
             const uint32_t lsb = avail & (0u - avail);
             const uint32_t i   = detail::Ctz32Portable(lsb);
             avail             ^= lsb;
-            if ((s & prereq[i]) != prereq[i]) continue; // Enforce partial-order guard!
+            if ((s & prereq[i]) != prereq[i]) continue;
             const uint64_t sub = dp[s | lsb];
             if (sub >= kInf) continue;
             const uint64_t wi   = (weights[i] == 0u) ? 1ULL : static_cast<uint64_t>(weights[i]);
@@ -735,7 +708,7 @@ inline bool SolvePartialOrderConjunctionDP(uint32_t r,
         choice[s] = bi;
     }
 
-    if (dp[0] >= kInf) return false; // Cyclic prerequisites -> fail closed
+    if (dp[0] >= kInf) return false;
     uint32_t cur = 0u;
     for (uint32_t step = 0u; step < r; ++step) {
         const uint32_t pick = static_cast<uint32_t>(choice[cur]);
@@ -747,8 +720,6 @@ inline bool SolvePartialOrderConjunctionDP(uint32_t r,
     return true;
 }
 
-// Segment-aware conjunction scheduler: splits at P2/P3 barriers and optimizes each P0/P1 segment
-// with exact partial-order SOS DP (k <= 12) or topological greedy (k <= 64).
 inline bool ScheduleConjunctionWithPurityLattice(uint32_t n,
                                                  const PredicatePurity* purity,
                                                  const uint64_t* prereq_masks,
@@ -871,7 +842,7 @@ inline bool ScheduleConjunctionWithPurityLattice(uint32_t n,
     return true;
 }
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::CorrelatedProfileRing;
@@ -886,4 +857,4 @@ using ::algo_core::MonotoneBoolTree;
 using ::algo_core::DecisionDagNode;
 using ::algo_core::EvalDecisionDag;
 using ::algo_core::SolveExactAdaptiveTreeDAG;
-} // namespace eng::algo
+}

@@ -11,7 +11,7 @@ namespace algo {
 
 struct alignas(8) HashedStrSlot {
     uint32_t hash;
-    uint32_t idx_plus_1; // 0 = empty; else 1-based index into keys[]
+    uint32_t idx_plus_1;
 };
 
 class TlsHashedStrIndex {
@@ -55,8 +55,6 @@ public:
         return -1;
     }
 
-    // Returns first matching index in [0, n), or -1 if absent.
-    // session_epoch: even = valid generation; odd = invalidation in progress (bypasses cache).
     [[nodiscard]] int32_t Find(const uint8_t* keys,
                                int32_t n,
                                uint32_t nhash,
@@ -107,7 +105,6 @@ public:
             }
         }
 
-        // Probe open-addressing index; always verify live keys[idx] hash + string on every match.
         const uint32_t mask = e->mask;
         uint32_t pos = Mix32(nhash) & mask;
         for (;;) {
@@ -123,7 +120,6 @@ public:
             const uint8_t* const live_k = keys + static_cast<size_t>(idx) * kKeyStride;
             const uint32_t live_h = *reinterpret_cast<const uint32_t*>(live_k + 0x20);
             if (live_h != s.hash) {
-                // Live array was mutated in-place; rebuild index and return exact linear scan.
                 Rebuild(*e, keys, n, keys_cap, session_epoch);
                 return LinearScan(keys, n, nhash, nlen, nstr);
             }
@@ -202,7 +198,7 @@ private:
             if (s.hash == h) {
                 const int32_t prev = static_cast<int32_t>(s.idx_plus_1 - 1u);
                 if (KeyEquals(keys + static_cast<size_t>(prev) * kKeyStride, h, len, str)) {
-                    return; // preserve first-occurrence semantics
+                    return;
                 }
             }
             pos = (pos + 1u) & mask;
@@ -211,7 +207,7 @@ private:
 
     static bool Append(Entry& e, const uint8_t* keys, int32_t n) noexcept {
         if (static_cast<uint64_t>(n) * 2ULL > static_cast<uint64_t>(e.cap)) {
-            return false; // needs resize via Rebuild
+            return false;
         }
         for (int32_t i = e.indexed_n; i < n; ++i) {
             InsertFirstOccurrence(e, keys, i);
@@ -250,4 +246,4 @@ private:
     uint64_t tick_ = 0ULL;
 };
 
-} // namespace algo
+}

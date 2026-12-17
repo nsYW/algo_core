@@ -160,7 +160,6 @@ static inline int32_t FindStride16U32KeyAvx2Impl(const uint8_t* base, int32_t co
         const __m256 v3 = _mm256_loadu_ps(p + 24);
         const __m256 s01 = _mm256_shuffle_ps(v0, v1, 0x88);
         const __m256 s23 = _mm256_shuffle_ps(v2, v3, 0x88);
-        // Zero-gather packed lanes: [k0, k2, k4, k6 | k1, k3, k5, k7]
         const __m256 packed = _mm256_shuffle_ps(s01, s23, 0x88);
         const __m256i cmp = _mm256_cmpeq_epi32(_mm256_castps_si256(packed), v_needle);
         const uint32_t mask = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(cmp)));
@@ -176,7 +175,6 @@ static inline int32_t FindStride16U32KeyAvx2Impl(const uint8_t* base, int32_t co
         const float* p = reinterpret_cast<const float*>(base + static_cast<size_t>(i) * 16u);
         const __m256 v0 = _mm256_loadu_ps(p + 0);
         const __m256 v1 = _mm256_loadu_ps(p + 8);
-        // s01 lanes: [k0, _, k2, _ | k1, _, k3, _]
         const __m256 s01 = _mm256_shuffle_ps(v0, v1, 0x88);
         const __m256i cmp = _mm256_cmpeq_epi32(_mm256_castps_si256(s01), v_needle);
         const uint32_t mask = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(cmp))) & 0x55u;

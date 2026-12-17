@@ -16,7 +16,7 @@ namespace algo_core {
 
 struct PgmRange {
     size_t lo     = 0u;
-    size_t hi     = 0u; // Exclusive upper bound in [0, n]
+    size_t hi     = 0u;
     size_t approx = 0u;
 };
 static_assert(alignof(PgmRange) <= 8u);
@@ -63,8 +63,6 @@ namespace detail {
 #endif
 }
 
-// Exact signed 128-bit sign of (ax * by - ay * bx) with zero overflow across full int64 range.
-// Returns -1 if < 0, 0 if == 0, +1 if > 0.
 [[nodiscard]] inline int PgmCrossSign128(int64_t ax, int64_t ay, int64_t bx, int64_t by) noexcept {
     auto abs_u64 = [](int64_t v) noexcept -> uint64_t {
         return (v < 0) ? (0ULL - static_cast<uint64_t>(v)) : static_cast<uint64_t>(v);
@@ -94,7 +92,6 @@ namespace detail {
     return p_neg ? -mag_cmp : mag_cmp;
 }
 
-// Exact (dx * slope_q32) >> 32 using 128-bit multiply (zero overflow for any uint32 dx and Q32.32 slope).
 [[nodiscard]] inline int64_t PgmEvalDeltaQ32(uint32_t dx, uint64_t slope_q32) noexcept {
     uint64_t hi = 0ULL;
     const uint64_t lo = PgmMul128(static_cast<uint64_t>(dx), slope_q32, hi);
@@ -108,9 +105,9 @@ struct PgmPt {
 
 struct PgmSegment {
     uint32_t first_key = 0u;
-    uint32_t max_pos   = 0u; // s_end + 1: exact upper bound of lower_bound on [first_key, next.first_key)
-    uint64_t slope_q32 = 0ULL; // Non-negative Q32.32 fixed-point slope
-    int64_t  intercept = 0LL;  // Predicted index at first_key
+    uint32_t max_pos   = 0u;
+    uint64_t slope_q32 = 0ULL;
+    int64_t  intercept = 0LL;
 
     [[nodiscard]] inline int64_t Predict(uint32_t key) const noexcept {
         if (key <= first_key) return intercept;
@@ -122,9 +119,6 @@ struct PgmSegment {
 static_assert(sizeof(PgmSegment) == 24u);
 static_assert(alignof(PgmSegment) <= 8u);
 
-// Exact Q32.32 streaming O(N) optimal shrinking-cone PLA builder over a sorted uint32_t sequence.
-// Guarantees that for every query key k, lower_bound(keys, keys+n, k) lies strictly inside
-// [max(0, seg.Predict(k) - eps), min(n, seg.Predict(k) + eps + 2)].
 inline void BuildPgmLevelQ32(const uint32_t* keys,
                              size_t n,
                              uint32_t eps,
@@ -132,7 +126,6 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
     out_segs.clear();
     if (n == 0u || !keys) return;
 
-    // Reserve 1 unit of headroom for Q32.32 quantization rounding so final error <= eps strictly.
     const int64_t eps_build = static_cast<int64_t>((eps > 1u) ? (eps - 1u) : 0u);
 
     std::vector<PgmPt> upper;
@@ -158,7 +151,6 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
                 if (dx <= 0LL || dy <= 0LL) return 0ULL;
                 const uint64_t udx = static_cast<uint64_t>(dx);
                 const uint64_t udy = static_cast<uint64_t>(dy);
-                // Compute floor((udy << 32) / udx) safely even if udy >= 2^31.
                 const uint64_t q_int = udy / udx;
                 const uint64_t rem   = udy % udx;
                 return (q_int << 32) | ((rem << 32) / udx);
@@ -172,7 +164,6 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
             }
         }
 
-        // Exact minimax intercept centering over [s_begin, s_end] (O(N) total across all segments).
         int64_t min_res = static_cast<int64_t>(s_begin);
         int64_t max_res = static_cast<int64_t>(s_begin);
         for (size_t idx = s_begin; idx <= s_end; ++idx) {
@@ -221,8 +212,8 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
         const PgmPt   p2 = {x, static_cast<int64_t>(run_first) + eps_build};
 
         if (seg_pts == 0u) {
-            rect[0]     = p2; // upper-left
-            rect[1]     = p1; // lower-left
+            rect[0]     = p2;
+            rect[1]     = p1;
             seg_start_i = run_first;
             seg_end_i   = run_last;
             seg_pts     = 1u;
@@ -230,8 +221,8 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
         }
 
         if (seg_pts == 1u) {
-            rect[2] = p1; // lower-right (min-slope ray: rect[0] -> rect[2])
-            rect[3] = p2; // upper-right (max-slope ray: rect[1] -> rect[3])
+            rect[2] = p1;
+            rect[3] = p2;
             upper.push_back(rect[0]);
             upper.push_back(rect[3]);
             lower.push_back(rect[1]);
@@ -241,14 +232,12 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
             continue;
         }
 
-        // Feasibility test against current min-slope (rect[0]->rect[2]) and max-slope (rect[1]->rect[3]).
         const int s_min_p2 = PgmCrossSign128(rect[2].x - rect[0].x, rect[2].y - rect[0].y,
                                              p2.x - rect[0].x, p2.y - rect[0].y);
         const int s_max_p1 = PgmCrossSign128(rect[3].x - rect[1].x, rect[3].y - rect[1].y,
                                              p1.x - rect[1].x, p1.y - rect[1].y);
 
         if (s_min_p2 < 0 || s_max_p1 > 0) {
-            // Current cone cannot cover this bar: emit optimal segment and start new cone at this run.
             emit_segment(seg_start_i, seg_end_i);
             reset_cone();
             rect[0]     = p2;
@@ -318,9 +307,8 @@ inline void BuildPgmLevelQ32(const uint32_t* keys,
     }
 }
 
-} // namespace detail
+}
 
-// Multi-level Q32.32 integer PGM-Index over sorted uint32_t arrays.
 template <uint32_t kEpsilon = 16u>
 class PgmIndexU32 {
     static_assert(kEpsilon >= 2u && kEpsilon <= 1024u, "PgmIndexU32 kEpsilon must be in [2, 1024]");
@@ -340,13 +328,12 @@ public:
     [[nodiscard]] size_t LevelCount() const noexcept { return levels_.size(); }
     [[nodiscard]] size_t LeafSegmentCount() const noexcept { return levels_.empty() ? 0u : levels_[0].size(); }
 
-    // Builds the recursive PGM-Index in O(N) time over sorted `keys[0..count-1]`.
     bool Build(const uint32_t* keys, size_t count) {
         Clear();
         if (count == 0u) return true;
         if (!keys) return false;
         for (size_t i = 1u; i < count; ++i) {
-            if (keys[i] < keys[i - 1u]) return false; // Must be sorted ascending.
+            if (keys[i] < keys[i - 1u]) return false;
         }
 
         n_ = count;
@@ -354,7 +341,6 @@ public:
         detail::BuildPgmLevelQ32(keys, count, kEpsilon, lvl0);
         levels_.push_back(std::move(lvl0));
 
-        // Recursively index segment first_key arrays until the top level has <= 1 segment.
         std::vector<uint32_t> parent_keys;
         while (levels_.back().size() > 1u) {
             const auto& prev = levels_.back();
@@ -365,7 +351,6 @@ public:
             std::vector<detail::PgmSegment> next_lvl;
             detail::BuildPgmLevelQ32(parent_keys.data(), parent_keys.size(), kRecEpsilon, next_lvl);
             if (next_lvl.size() >= prev.size()) {
-                // Safety guard: collapse to single root sentinel if level did not shrink.
                 break;
             }
             levels_.push_back(std::move(next_lvl));
@@ -377,7 +362,6 @@ public:
         return Build(keys.empty() ? nullptr : keys.data(), keys.size());
     }
 
-    // O(log_eps N) range search returning [lo, hi) guaranteed to contain lower_bound(key).
     [[nodiscard]] PgmRange SearchRange(uint32_t key) const noexcept {
         if (n_ == 0u || levels_.empty()) {
             return PgmRange{0u, 0u, 0u};
@@ -431,13 +415,11 @@ public:
     }
 
 private:
-    // Returns index of last segment in [lo, hi) with first_key <= key (clamped to lo).
     [[nodiscard]] static inline size_t FindSegmentInWindow(const detail::PgmSegment* segs,
                                                            size_t lo,
                                                            size_t hi,
                                                            uint32_t key) noexcept {
         if (lo + 1u >= hi) return lo;
-        // Branchless upper_bound on first_key in [lo, hi): first index with first_key > key.
         size_t base = lo;
         size_t len  = hi - lo;
         while (len > 1u) {
@@ -453,7 +435,6 @@ private:
 };
 static_assert(alignof(PgmIndexU32<16u>) <= 8u);
 
-// 16-way Implicit S-Tree (64-byte nodes of biased uint32_t separators, baseline SSE2 search).
 class ImplicitSTree16U32 {
 public:
     static constexpr uint32_t kFanout   = 16u;
@@ -473,7 +454,6 @@ public:
     [[nodiscard]] size_t KeyCount() const noexcept { return n_; }
     [[nodiscard]] size_t LevelCount() const noexcept { return level_offsets_.size(); }
 
-    // Builds the 16-way S-Tree side-index over sorted `keys[0..count-1]` in O(N/16) space & time.
     bool Build(const uint32_t* keys, size_t count) {
         Clear();
         if (count == 0u) return true;
@@ -485,7 +465,6 @@ public:
         n_          = count;
         num_blocks_ = (count + kFanout - 1u) / kFanout;
         if (num_blocks_ <= 1u) {
-            // Entire array fits in 1 leaf window [0, count).
             return true;
         }
 
@@ -538,7 +517,6 @@ public:
         return Build(keys.empty() ? nullptr : keys.data(), keys.size());
     }
 
-    // Returns exact leaf window [lo, hi) of width <= 16 guaranteed to contain lower_bound(key).
     [[nodiscard]] PgmRange SearchRange(uint32_t key) const noexcept {
         if (n_ == 0u) return PgmRange{0u, 0u, 0u};
         if (level_offsets_.empty()) {
@@ -559,7 +537,6 @@ public:
             const __m128i v2         = _mm_loadu_si128(reinterpret_cast<const __m128i*>(nd + 8));
             const __m128i v3         = _mm_loadu_si128(reinterpret_cast<const __m128i*>(nd + 12));
 
-            // 100% baseline SSE2: pack 16 x 32-bit lt-masks into 16 x 8-bit masks -> 16-bit bitmask.
             const __m128i p01  = _mm_packs_epi32(_mm_cmplt_epi32(v0, qv), _mm_cmplt_epi32(v1, qv));
             const __m128i p23  = _mm_packs_epi32(_mm_cmplt_epi32(v2, qv), _mm_cmplt_epi32(v3, qv));
             const uint32_t msk = static_cast<uint32_t>(_mm_movemask_epi8(_mm_packs_epi16(p01, p23)));
@@ -595,10 +572,10 @@ private:
 };
 static_assert(alignof(ImplicitSTree16U32) <= 8u);
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::PgmRange;
 using ::algo_core::PgmIndexU32;
 using ::algo_core::ImplicitSTree16U32;
-} // namespace eng::algo
+}

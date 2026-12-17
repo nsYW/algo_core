@@ -16,7 +16,6 @@
 
 namespace algo {
 
-// Exact 128-bit signed value `hi * 2^64 + lo` (lo in [0, 2^64 - 1]) avoiding int64_t overflow.
 struct WideInt128 {
     int64_t  hi = 0;
     uint64_t lo = 0u;
@@ -39,7 +38,7 @@ struct WideInt128 {
         const uint64_t new_lo   = lo + v_lo;
         const int64_t  carry    = (new_lo < lo) ? 1LL : 0LL;
         const int64_t  v_hi     = (v < 0) ? -1LL : 0LL;
-        const int64_t  hi_delta = v_hi + carry; // Always in {-1, 0, +1}
+        const int64_t  hi_delta = v_hi + carry;
         if ((hi_delta > 0 && hi == (std::numeric_limits<int64_t>::max)()) ||
             (hi_delta < 0 && hi == (std::numeric_limits<int64_t>::min)())) {
             return false;
@@ -139,7 +138,6 @@ struct BoundInterval {
     }
 };
 
-// Composes additive [min, max] intervals in exact 128-bit signed arithmetic.
 class BoundAccumulator {
     WideInt128 min_sum_{0, 0u};
     WideInt128 max_sum_{0, 0u};
@@ -207,7 +205,6 @@ public:
         return max_sum_;
     }
 
-    // Returns Invalid() if overflowed or disjoint from [INT64_MIN, INT64_MAX] (forces NeedFullEval).
     [[nodiscard]] ALGO_CORE_FORCEINLINE constexpr BoundInterval interval() const noexcept {
         if (!valid_ ||
             min_sum_ > WideInt128::FromInt64((std::numeric_limits<int64_t>::max)()) ||
@@ -299,7 +296,6 @@ public:
         return PruneDecision::NeedFullEval;
     }
 
-    // Fast pruned execution: calls `full_eval_fn()` ONLY when NeedFullEval.
     template <typename FullEvalFn>
     [[nodiscard]] ALGO_CORE_FORCEINLINE bool decide_ge(
         int64_t cheap_score, BoundInterval exp_bounds, int64_t threshold,
@@ -380,7 +376,6 @@ public:
         return WideInt128::Add(cheap_score, exact_exp) < WideInt128::FromInt64(threshold);
     }
 
-    // Audit verifier: always runs full_eval_fn() and checks interval containment + decision equivalence.
     template <typename FullEvalFn>
     [[nodiscard]] bool decide_ge_verified(
         int64_t cheap_score, BoundInterval exp_bounds, int64_t threshold,
@@ -483,7 +478,7 @@ static_assert(
     IntervalBoundPruner::evaluate_ge(
         100, BoundInterval::Invalid(), 50) == PruneDecision::NeedFullEval);
 
-} // namespace algo
+}
 
 namespace eng::algo {
 using ::algo::WideInt128;
@@ -492,4 +487,4 @@ using ::algo::BoundInterval;
 using ::algo::BoundAccumulator;
 using ::algo::IntervalBoundPrunerStats;
 using ::algo::IntervalBoundPruner;
-} // namespace eng::algo
+}

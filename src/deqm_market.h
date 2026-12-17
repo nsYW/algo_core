@@ -1,16 +1,5 @@
 #pragma once
 
-// D-EQM: Differential Equilibrium & Perturbation-Cluster Market Coalescing
-// Zero-dependency header-only C++20 reference implementation for Jomini-class
-// Pop x Market economies (Victoria 3 / EU5).
-//
-// Hard invariants:
-//   1. 100% deterministic integer fixed-point arithmetic (kScale = 100000, zero FP).
-//   2. 0-LSB bit-exact equivalence to brute-force scalar Pop-by-Pop evaluation,
-//      guaranteed by the Exact Rounding-Boundary Witness Certificate (Theorem 1).
-//   3. Zero heap allocations on hot paths after Reserve().
-//   4. Zero OS headers, zero third-party dependencies, baseline SSE2 / pure C++20 safe.
-
 #include "algo_bit_ops.h"
 
 #include <algorithm>
@@ -30,26 +19,22 @@ namespace eng::algo {
 namespace deqm_detail {
 
 inline constexpr int64_t kScale = 100000LL;
-inline constexpr int64_t kMaxPriceDev1e5 = 75000LL; // +/- 75% bounded price band
-inline constexpr int64_t kMinMult1e5 = 10000LL;     // 0.10x floor multiplier
+inline constexpr int64_t kMaxPriceDev1e5 = 75000LL;
+inline constexpr int64_t kMinMult1e5 = 10000LL;
 
 using ::eng::algo::bits::Ctz64;
 
-// Exact Euclidean floor division for signed numerator and positive divisor d > 0.
 [[nodiscard]] inline int64_t FloorDivPos(int64_t num, int64_t d) noexcept {
     const int64_t q = num / d;
     const int64_t r = num % d;
     return (r < 0) ? (q - 1) : q;
 }
 
-// Exact Euclidean remainder in [0, d - 1] for signed numerator and d > 0.
 [[nodiscard]] inline int64_t FloorModPos(int64_t num, int64_t d) noexcept {
     const int64_t r = num % d;
     return (r < 0) ? (r + d) : r;
 }
 
-// Unsigned 64x64 -> 128-bit product divided by positive 64-bit divisor d > 0.
-// Returns {quotient, remainder}. Assumes quotient fits in uint64_t.
 struct UDivResult {
     uint64_t q;
     uint64_t r;
@@ -104,13 +89,12 @@ struct UDivResult {
 #endif
 }
 
-// Signed 64x64 product checked against int64_t bounds before witness arithmetic.
 [[nodiscard]] inline bool CheckedMulI64(int64_t a, int64_t b, int64_t& out) noexcept {
     if (a == 0 || b == 0) {
         out = 0;
         return true;
     }
-    constexpr int64_t kLim = (std::numeric_limits<int64_t>::max)() / 4; // conservative headroom for additions
+    constexpr int64_t kLim = (std::numeric_limits<int64_t>::max)() / 4;
     const uint64_t ua = (a < 0) ? static_cast<uint64_t>(-(a + 1)) + 1ULL : static_cast<uint64_t>(a);
     const uint64_t ub = (b < 0) ? static_cast<uint64_t>(-(b + 1)) + 1ULL : static_cast<uint64_t>(b);
     if (ua > static_cast<uint64_t>(kLim) / ub) {
@@ -120,7 +104,6 @@ struct UDivResult {
     return true;
 }
 
-// Exact non-negative floor((a * b) / kScale) with 128-bit intermediate product.
 [[nodiscard]] inline int64_t MulScaleFloorNonNeg(int64_t a, int64_t b) noexcept {
     if (a <= 0 || b <= 0) {
         return 0;
@@ -147,15 +130,12 @@ struct ScaleDivMod {
     return {static_cast<int64_t>(res.q), static_cast<int64_t>(res.r)};
 }
 
-} // namespace deqm_detail
+}
 
-// Exact Vic3/EU5-class fixed-point market pricing utilities (kScale = 100000).
 struct DeqmFixed {
     static constexpr int64_t kScale = deqm_detail::kScale;
     static constexpr int64_t kMaxPriceDev1e5 = deqm_detail::kMaxPriceDev1e5;
 
-    // Computes signed price deviation in [-75000, +75000] (representing [-75%, +75%]).
-    // Formula: clamp(0.75 * (buy - sell) / min(buy, sell), -0.75, +0.75) in exact 1e5 integer math.
     [[nodiscard]] static inline int64_t ComputePriceDeviation1e5(int64_t buy_total, int64_t sell_total) noexcept {
         if (buy_total == sell_total) {
             return 0;
@@ -174,7 +154,6 @@ struct DeqmFixed {
                 static_cast<uint64_t>(sell_total));
             return static_cast<int64_t>(res.q);
         }
-        // sell_total > buy_total
         if (buy_total <= 0) {
             return -kMaxPriceDev1e5;
         }
@@ -189,17 +168,12 @@ struct DeqmFixed {
         return -static_cast<int64_t>(res.q);
     }
 
-    // Computes bounded market price in 1e5 fixed-point:
-    //   price_1e5 = floor(base_price_1e5 * (100000 + dev_1e5) / 100000)
     [[nodiscard]] static inline int64_t ComputeMarketPrice1e5(
         int64_t base_price_1e5, int64_t buy_total, int64_t sell_total) noexcept {
         const int64_t dev = ComputePriceDeviation1e5(buy_total, sell_total);
         return deqm_detail::MulScaleFloorNonNeg(base_price_1e5, kScale + dev);
     }
 
-    // Computes buyer or seller price-elasticity multiplier M in [kMinMult1e5, +inf):
-    //   buyer:  max(kMinMult1e5, 100000 - trunc(elasticity_1e5 * dev_1e5 / 100000))
-    //   seller: max(kMinMult1e5, 100000 + trunc(elasticity_1e5 * dev_1e5 / 100000))
     [[nodiscard]] static inline int64_t ComputeElasticityMult1e5(
         int64_t dev_1e5, int64_t elasticity_1e5, bool is_seller) noexcept {
         if (elasticity_1e5 <= 0 || dev_1e5 == 0) {
@@ -214,8 +188,6 @@ struct DeqmFixed {
         return (mult < deqm_detail::kMinMult1e5) ? deqm_detail::kMinMult1e5 : mult;
     }
 
-    // Damped Walrasian step in exact integer arithmetic (damping_1e5 in [1, 100000]).
-    // Truncates toward zero so step is deterministic and monotone toward target_price.
     [[nodiscard]] static inline int64_t DampPrice1e5(
         int64_t curr_price, int64_t target_price, int64_t damping_1e5) noexcept {
         if (damping_1e5 <= 0) {
@@ -231,13 +203,12 @@ struct DeqmFixed {
             abs_diff, static_cast<uint64_t>(damping_1e5), static_cast<uint64_t>(kScale));
         int64_t step = static_cast<int64_t>(res.q);
         if (step == 0) {
-            step = 1; // Guarantee finite convergence in Z[1e-5] (Theorem 3)
+            step = 1;
         }
         return neg ? (curr_price - step) : (curr_price + step);
     }
 };
 
-// Diagnostic telemetry for D-EQM performance & witness hit-rate monitoring.
 struct DeqmTelemetry {
     uint64_t ticks_executed = 0;
     uint64_t clusters_skipped_clean = 0;
@@ -252,40 +223,35 @@ struct DeqmTelemetry {
     void Reset() noexcept { *this = DeqmTelemetry{}; }
 };
 
-// 64-byte cache-line aligned cluster descriptor for Perturbation-Cluster Coalescing.
-// Each cluster groups Pops sharing (market_id, good_id, strata_id, is_seller).
-// Cold Pops in the cluster satisfy the Exact Rounding-Boundary Witness Certificate;
-// boundary-straddling outliers are isolated into `hot` slots with 2x hysteresis.
 struct alignas(64) DeqmClusterMeta {
-    int64_t anchor_mult_1e5 = DeqmFixed::kScale; // M_0 at last anchor
-    int64_t base_unit_u = 0;                     // \bar{u}_c (cluster reference base volume)
-    int64_t cold_sum_at_anchor = 0;              // Q_cold(M_0) = sum_{i in cold} floor(u_i * M_0 / S)
-    int64_t r_min = 0;                           // min_{i in cold} ((u_i * M_0) % S)
-    int64_t r_max = 0;                           // max_{i in cold} ((u_i * M_0) % S)
-    int64_t eps_min = 0;                         // min_{i in cold} (u_i - \bar{u}_c)
-    int64_t eps_max = 0;                         // max_{i in cold} (u_i - \bar{u}_c)
-    int64_t last_emitted_total = 0;              // Exact contribution currently in DeqmMarketLedger
+    int64_t anchor_mult_1e5 = DeqmFixed::kScale;
+    int64_t base_unit_u = 0;
+    int64_t cold_sum_at_anchor = 0;
+    int64_t r_min = 0;
+    int64_t r_max = 0;
+    int64_t eps_min = 0;
+    int64_t eps_max = 0;
+    int64_t last_emitted_total = 0;
 
     uint32_t market_id = 0;
     uint32_t good_id = 0;
     uint32_t strata_id = 0;
     uint32_t cold_count = 0;
     uint32_t hot_count = 0;
-    uint32_t pop_head = 0xFFFFFFFFu;             // Intrusive doubly-linked list head (zero heap alloc!)
-    uint8_t is_seller = 0;                       // 0 = buyer, 1 = seller
-    uint8_t witness_valid = 0;                   // 1 if cold anchor/bounds are up-to-date
+    uint32_t pop_head = 0xFFFFFFFFu;
+    uint8_t is_seller = 0;
+    uint8_t witness_valid = 0;
     uint8_t active = 0;
-    uint8_t hot_sum_valid = 0;                   // 1 if hot_sum_at_last_mult matches last_evaluated_mult_1e5
-    uint32_t pad1 = 0;                           // Explicit alignment padding (no C4324)
-    int64_t last_evaluated_mult_1e5 = -1;        // Cached multiplier M for O(1) delta when unchanged
-    int64_t sum_u = 0;                           // Incremental sum of pop_base_u_ (eliminates Pass 1)
-    int64_t hot_sum_at_last_mult = 0;            // Exact sum_{p in hot} floor(u_p * last_evaluated_mult / S)
-    uint64_t reserved_pad = 0;                   // Exact 128-byte (2 cache line) footprint
+    uint8_t hot_sum_valid = 0;
+    uint32_t pad1 = 0;
+    int64_t last_evaluated_mult_1e5 = -1;
+    int64_t sum_u = 0;
+    int64_t hot_sum_at_last_mult = 0;
+    uint64_t reserved_pad = 0;
 };
 
 static_assert(sizeof(DeqmClusterMeta) == 128, "DeqmClusterMeta must occupy exactly 2 cache lines (128 B).");
 
-// Dense bitset helper for O(|dirty|) cluster and market-good cell traversal.
 class DeqmDirtyBitset {
 public:
     void Resize(uint32_t num_bits) {
@@ -341,33 +307,29 @@ private:
     std::vector<uint64_t> words_;
 };
 
-// Market-good cell state (1 cache line = 64 bytes).
 struct alignas(64) DeqmMarketCell {
-    int64_t base_price_1e5 = 2000000LL;  // Base price (e.g., 20.00000)
-    int64_t price_1e5 = 2000000LL;       // Current market price
-    int64_t dev_1e5 = 0;                 // Current deviation in [-75000, +75000]
-    int64_t buy_total = 0;               // Exact sum of all buyer Pop orders in this cell
-    int64_t sell_total = 0;              // Exact sum of all seller Pop orders in this cell
+    int64_t base_price_1e5 = 2000000LL;
+    int64_t price_1e5 = 2000000LL;
+    int64_t dev_1e5 = 0;
+    int64_t buy_total = 0;
+    int64_t sell_total = 0;
     int64_t buy_mult_1e5 = DeqmFixed::kScale;
     int64_t sell_mult_1e5 = DeqmFixed::kScale;
-    int64_t elasticity_1e5 = 25000LL;    // Price elasticity (0.25 default)
+    int64_t elasticity_1e5 = 25000LL;
 };
 
 static_assert(sizeof(DeqmMarketCell) == 64, "DeqmMarketCell must occupy exactly 1 cache line (64 B).");
 
-// D-EQM Engine: combines DeqmPopClusterTable (Exact Rounding-Boundary Witness Certificate +
-// 2x Hysteresis Outlier Stripping) and DeqmMarketLedger (O(|dirty|) incremental delta ledger).
 class DeqmEngine {
 public:
     static constexpr uint32_t kInvalidId = 0xFFFFFFFFu;
 
-    // Hysteresis tuning knobs (2x split/merge band prevents boundary thrashing).
     struct Config {
-        int64_t split_rem_margin = 5000LL;       // Strip cold Pop if r_i within [0, 5000) or (95000, 99999]
-        int64_t merge_rem_margin = 10000LL;      // Merge hot Pop back only if r_i within [10000, 90000] (2x)
-        int64_t split_eps_ratio_1e5 = 10000LL;   // Strip cold Pop if |u_i - base_u| > 10% of max(1, base_u)
-        int64_t merge_eps_ratio_1e5 = 5000LL;    // Merge hot Pop back only if |u_i - base_u| <= 5% (2x tighter)
-        uint32_t min_cold_for_strip = 4u;        // Do not strip below 4 cold Pops
+        int64_t split_rem_margin = 5000LL;
+        int64_t merge_rem_margin = 10000LL;
+        int64_t split_eps_ratio_1e5 = 10000LL;
+        int64_t merge_eps_ratio_1e5 = 5000LL;
+        uint32_t min_cold_for_strip = 4u;
     };
 
     DeqmEngine() = default;
@@ -396,7 +358,6 @@ public:
         cluster_cell_next_.assign(num_clusters, kInvalidId);
         dirty_clusters_.Resize(num_clusters);
 
-        // Pre-wire static cluster metadata & cell->cluster adjacency (zero hot-path allocations).
         for (uint32_t m = 0; m < num_markets; ++m) {
             for (uint32_t g = 0; g < num_goods; ++g) {
                 const uint32_t cell = CellIndex(m, g);
@@ -419,7 +380,6 @@ public:
             }
         }
 
-        // SoA Pop storage (preallocated; zero heap allocations on hot paths).
         pop_alive_.assign(max_pops, 0u);
         pop_is_hot_.assign(max_pops, 0u);
         pop_cluster_.assign(max_pops, kInvalidId);
@@ -449,7 +409,6 @@ public:
         }
     }
 
-    // O(1) Pop insertion (zero heap allocation; preserves existing cold witness when active).
     void AddPop(
         uint32_t pop_id,
         uint32_t market_id,
@@ -482,7 +441,6 @@ public:
         dirty_clusters_.Set(cid);
     }
 
-    // O(1) Pop removal (zero heap allocation; preserves cold witness via monotone subset property).
     void RemovePop(uint32_t pop_id) noexcept {
         if (pop_alive_[pop_id] == 0u) {
             return;
@@ -507,8 +465,6 @@ public:
         dirty_clusters_.Set(cid);
     }
 
-    // O(1) Pop workforce / coefficient perturbation mutation.
-    // Maintains O(1) incremental hot_sum and cold witness without list traversal.
     void UpdatePop(uint32_t pop_id, int64_t new_workforce, int64_t new_coeff_1e5) noexcept {
         if (pop_alive_[pop_id] == 0u) {
             return;
@@ -518,7 +474,7 @@ public:
         pop_coeff_1e5_[pop_id] = new_coeff_1e5;
         const int64_t old_u = pop_base_u_[pop_id];
         if (new_u == old_u) {
-            return; // Zero effective change -> O(0) skip!
+            return;
         }
         pop_base_u_[pop_id] = new_u;
         const uint32_t cid = pop_cluster_[pop_id];
@@ -541,7 +497,6 @@ public:
         dirty_clusters_.Set(cid);
     }
 
-    // O(1) Pop migration across markets / strata / goods.
     void MovePop(
         uint32_t pop_id, uint32_t new_market_id, uint32_t new_good_id, uint32_t new_strata_id, bool new_is_seller) noexcept {
         if (pop_alive_[pop_id] == 0u) {
@@ -581,19 +536,11 @@ public:
         dirty_clusters_.Set(new_cid);
     }
 
-    // Single exact D-EQM market tick:
-    //   1. Evaluates ONLY dirty clusters (via O(1) Rounding-Boundary Witness fast-path or exact re-anchor).
-    //   2. Applies O(|dirty|) incremental deltas to DeqmMarketLedger.
-    //   3. Updates prices ONLY for dirty market-good cells, and propagates new multipliers only to
-    //      cells whose multiplier actually changed.
-    // Returns number of market-good cells whose price changed.
     uint32_t StepTick(int64_t damping_1e5 = DeqmFixed::kScale) noexcept {
         ++telemetry_.ticks_executed;
 
-        // Phase 1: Flush dirty clusters -> incremental market ledger deltas.
         dirty_clusters_.ForEachAndClear([this](uint32_t cid) { EvaluateAndEmitCluster(cid); });
 
-        // Phase 2: Recompute prices ONLY for dirty market-good cells.
         uint32_t price_changes = 0u;
         dirty_cells_.ForEachAndClear([this, damping_1e5, &price_changes](uint32_t cell) {
             ++telemetry_.dirty_markets_updated;
@@ -601,7 +548,6 @@ public:
             const int64_t target_price = DeqmFixed::ComputeMarketPrice1e5(c.base_price_1e5, c.buy_total, c.sell_total);
             const int64_t next_price = DeqmFixed::DampPrice1e5(c.price_1e5, target_price, damping_1e5);
             if (next_price != target_price) {
-                // Damped trajectory still in transit toward target_price; schedule next tick.
                 dirty_cells_.Set(cell);
             }
             if (next_price == c.price_1e5) {
@@ -610,8 +556,6 @@ public:
             c.price_1e5 = next_price;
             ++price_changes;
 
-            // Derive effective deviation from current damped price relative to base_price_1e5:
-            //   dev_eff = clamp(((price_1e5 - base_price_1e5) * kScale) / base_price_1e5, -75000, +75000)
             int64_t new_dev = 0;
             if (c.base_price_1e5 > 0) {
                 const int64_t diff = c.price_1e5 - c.base_price_1e5;
@@ -648,8 +592,6 @@ public:
         return price_changes;
     }
 
-    // Runs up to max_iters damped Walrasian iterations until exact fixed-point (price_changes == 0).
-    // Returns number of iterations executed.
     uint32_t StepEquilibrium(uint32_t max_iters, int64_t damping_1e5 = 50000LL) noexcept {
         uint32_t it = 0u;
         for (; it < max_iters; ++it) {
@@ -659,7 +601,6 @@ public:
                 return it + 1u;
             }
         }
-        // Flush any remaining dirty clusters from the final price update so buy/sell ledger is 100% synced.
         dirty_clusters_.ForEachAndClear([this](uint32_t cid) { EvaluateAndEmitCluster(cid); });
         return it;
     }
@@ -737,9 +678,6 @@ private:
         pop_cluster_[pop_id] = kInvalidId;
     }
 
-    // Theorem 1: Exact Rounding-Boundary Witness Certificate evaluation.
-    // Returns true and writes exact cold_total iff ALL cold Pops share the exact same
-    // quotient shift (k_c + delta_k), guaranteeing 0-LSB bit-exactness in O(1).
     [[nodiscard]] bool TryColdWitnessFastPath(const DeqmClusterMeta& meta, int64_t mult_1e5, int64_t& cold_total) const noexcept {
         if (meta.witness_valid == 0u) {
             return false;
@@ -764,7 +702,7 @@ private:
         }
 
         const int64_t k_c = deqm_detail::FloorDivPos(base_prod, DeqmFixed::kScale);
-        const int64_t rho_c = base_prod - k_c * DeqmFixed::kScale; // guaranteed in [0, kScale - 1]
+        const int64_t rho_c = base_prod - k_c * DeqmFixed::kScale;
         const int64_t eps_lo = (e1 < e2) ? e1 : e2;
         const int64_t eps_hi = (e1 < e2) ? e2 : e1;
 
@@ -773,15 +711,13 @@ private:
         const int64_t shift_lo = deqm_detail::FloorDivPos(L, DeqmFixed::kScale);
         const int64_t shift_hi = deqm_detail::FloorDivPos(U, DeqmFixed::kScale);
         if (shift_lo != shift_hi) {
-            return false; // At least one rounding boundary may be straddled -> exact fallback
+            return false;
         }
 
         cold_total = meta.cold_sum_at_anchor + static_cast<int64_t>(meta.cold_count) * (k_c + shift_lo);
         return true;
     }
 
-    // Re-anchors the cluster at mult_1e5 in a single pass using incremental sum_u,
-    // applies 2x Split/Merge Hysteresis outlier management, and returns exact (cold + hot).
     int64_t ReanchorClusterExact(uint32_t cid, int64_t mult_1e5) noexcept {
         ++telemetry_.clusters_scalar_reanchor;
         auto& meta = clusters_[cid];
@@ -810,7 +746,6 @@ private:
         const int64_t split_eps_lim = deqm_detail::MulScaleFloorNonNeg(ref_u, cfg_.split_eps_ratio_1e5);
         const int64_t merge_eps_lim = deqm_detail::MulScaleFloorNonNeg(ref_u, cfg_.merge_eps_ratio_1e5);
 
-        // Evaluate hot list and merge back any Pop meeting the 2x stricter hysteresis band.
         int64_t hot_sum = 0;
         for (uint32_t p = cluster_hot_head_[cid]; p != kInvalidId;) {
             const uint32_t next_p = pop_next_[p];
@@ -830,7 +765,6 @@ private:
             p = next_p;
         }
 
-        // Single pass over cold list: tighten witness bounds and strip boundary-cliff outliers.
         int64_t cold_sum = 0;
         int64_t r_min = DeqmFixed::kScale;
         int64_t r_max = -1;
@@ -847,7 +781,6 @@ private:
             const bool near_cliff = (dm.r < cfg_.split_rem_margin) || (dm.r > (DeqmFixed::kScale - 1LL - cfg_.split_rem_margin));
             const bool wide_eps = (abs_eps > split_eps_lim);
 
-            // Never strip strictly uniform Pops (u == mean_u => eps == 0).
             if (eps != 0 && meta.cold_count > cfg_.min_cold_for_strip && (near_cliff || wide_eps)) {
                 DetachFromCurrentList(p);
                 AttachToHotList(p, cid);
@@ -902,7 +835,6 @@ private:
                 ++telemetry_.clusters_witness_fast;
                 int64_t hot_total = 0;
                 if (meta.hot_sum_valid != 0u && mult_1e5 == meta.last_evaluated_mult_1e5) {
-                    // True O(1) path: neither cold witness nor hot list needs traversal!
                     hot_total = meta.hot_sum_at_last_mult;
                 } else {
                     for (uint32_t p = cluster_hot_head_[cid]; p != kInvalidId; p = pop_next_[p]) {
@@ -946,7 +878,6 @@ private:
     std::vector<uint32_t> cluster_cell_next_;
     DeqmDirtyBitset dirty_clusters_;
 
-    // SoA Pop arrays
     std::vector<uint8_t> pop_alive_;
     std::vector<uint8_t> pop_is_hot_;
     std::vector<uint32_t> pop_cluster_;
@@ -959,4 +890,4 @@ private:
     DeqmTelemetry telemetry_{};
 };
 
-} // namespace eng::algo
+}

@@ -18,8 +18,6 @@ inline void PrefetchNTA(const void* ptr) noexcept {
     _mm_prefetch(static_cast<const char*>(ptr), _MM_HINT_NTA);
 }
 
-// Stack-resident W-way AMAC interleaver (alignas(8) max, zero heap allocation).
-// init_fn(idx, st) -> bool (true if stepping needed); step_fn(st) -> bool (true while active).
 template <typename StateT, size_t kWidth = 8u>
 class AmacEngine {
     static_assert(kWidth >= 1u && kWidth <= 32u, "AmacEngine kWidth must be in [1, 32]");
@@ -131,7 +129,7 @@ struct GroupPrefetch8 {
 };
 static_assert(alignof(GroupPrefetch8) <= 8u);
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::PrefetchT0;
@@ -139,4 +137,4 @@ using ::algo_core::PrefetchT1;
 using ::algo_core::PrefetchNTA;
 using ::algo_core::AmacEngine;
 using ::algo_core::GroupPrefetch8;
-} // namespace eng::algo
+}

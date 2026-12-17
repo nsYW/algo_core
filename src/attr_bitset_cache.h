@@ -121,9 +121,7 @@ class AttrBitset256Cache {
     }
 
 public:
-    // NOTE: Returns a raw pointer into the internal table that may be invalidated by a concurrent
-    // Reset(). Prefer value-copy QueryOrRefreshDualSet() for concurrency-safe snapshot reads and
-    // non-poisoning in-place refreshes.
+    // Raw pointer invalidated by concurrent Reset(); prefer QueryOrRefreshDualSet() for snapshots.
     __forceinline const AttrBitset256Entry* LookupOrBuildDualSet(
         const uint8_t* obj, size_t set1_off, size_t set2_off, int32_t aux_tag) noexcept {
         if (!obj) return nullptr;
@@ -234,7 +232,6 @@ public:
         Unlock();
     }
 
-    // Non-poisoning value-copy query: safely refreshes stale slots in-place under seqlock.
     __forceinline bool QueryOrRefreshDualSet(
         const uint8_t* obj, size_t set1_off, size_t set2_off, int32_t aux_tag,
         AttrBitset256Snapshot& out_snap) noexcept {

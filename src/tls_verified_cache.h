@@ -22,8 +22,6 @@
 
 namespace algo {
 
-// Self-verifying TLS cache for Paradox pointer-arrays (Array[0] = null sentinel;
-// Array[1..size-1] hold objects with int32_t ID at IdOff); re-verifies live memory on every hit.
 template <size_t Slots = 128u, size_t DefaultIdOff = 8u>
 class TlsArrayIdCache {
     static_assert(Slots >= 2u && (Slots & (Slots - 1u)) == 0u,
@@ -128,7 +126,6 @@ public:
     }
 };
 
-// 2-way set-associative TLS LRU memo; handles KeyT{} (zero) via a dedicated side slot.
 template <size_t Sets = 2048u, typename KeyT = int64_t, typename ValT = int64_t>
 class TlsTwoWayMemo {
     static_assert(Sets >= 2u && (Sets & (Sets - 1u)) == 0u,
@@ -250,9 +247,9 @@ public:
     }
 };
 
-} // namespace algo
+}
 
 namespace eng::algo {
 using ::algo::TlsArrayIdCache;
 using ::algo::TlsTwoWayMemo;
-} // namespace eng::algo
+}

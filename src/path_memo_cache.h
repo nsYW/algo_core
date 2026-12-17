@@ -81,7 +81,6 @@ struct PathMemoCacheStats {
     uint64_t verify_mismatches = 0u;
 };
 
-// Fixed power-of-2 direct-mapped memo cache with O(1) epoch invalidation (clears on wrap to 0).
 template <
     typename KeyT,
     typename ValT,
@@ -252,7 +251,6 @@ public:
         return computed;
     }
 
-    // Audit verifier: computes reference value every call and repairs/counts mismatches.
     template <typename ComputeFn, typename EqFn = DefaultPathMemoEqual<ValT>>
     [[nodiscard]] ValT lookup_or_compute_verified(
         const KeyT& key, ComputeFn&& compute_fn, EqFn&& eq = EqFn{}) {
@@ -277,7 +275,6 @@ public:
     }
 };
 
-// Pure-integer deterministic Euclidean distance primitives (zero float rounding variance).
 struct ExactGridDistance {
     struct WideUint128 {
         uint64_t hi = 0u;
@@ -396,7 +393,6 @@ struct ExactGridDistance {
         return isqrt128(sum);
     }
 
-    // Exact floor(1000 * sqrt(dx^2 + dy^2)), clamped to INT64_MAX (128-bit fallback on overflow).
     [[nodiscard]] static constexpr int64_t dist_fixed_1e3(
         int64_t x1, int64_t y1, int64_t x2, int64_t y2) noexcept {
         constexpr uint64_t kScaleSq        = 1000000ULL;
@@ -424,7 +420,6 @@ struct ExactGridDistance {
 
         const uint64_t sx = dx * 1000ULL;
         const uint64_t sy = dy * 1000ULL;
-        // Both sx and sy are < 2^63, so sx^2 + sy^2 < 2^127 and never overflows 128 bits.
         WideUint128 sum{};
         if (!WideUint128::AddChecked(WideUint128::Mul64(sx, sx), WideUint128::Mul64(sy, sy), sum)) {
             return (std::numeric_limits<int64_t>::max)();
@@ -449,7 +444,7 @@ static_assert(ExactGridDistance::dist_sq_i64(0, 0, 3, 4) == 25u);
 static_assert(ExactGridDistance::dist_fixed_1e3(0, 0, 3, 4) == 5000);
 static_assert(ExactGridDistance::dist_fixed_1e3(0, 0, 1, 1) == 1414);
 
-} // namespace algo
+}
 
 namespace eng::algo {
 using ::algo::DefaultPathMemoHasher;
@@ -457,4 +452,4 @@ using ::algo::DefaultPathMemoEqual;
 using ::algo::PathMemoCacheStats;
 using ::algo::PathMemoCache;
 using ::algo::ExactGridDistance;
-} // namespace eng::algo
+}

@@ -17,7 +17,7 @@ namespace detail {
     return (x <= 1u) ? 0u : (static_cast<uint32_t>(std::bit_width(x)) - 1u);
 }
 
-} // namespace detail
+}
 
 template <size_t kArtWords = 8u>
 class BlockCutTree {
@@ -797,9 +797,9 @@ private:
     std::vector<int32_t>    peel_order_;
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 template <size_t kArtWords = 8u>
 using BlockCutTree = ::algo_core::BlockCutTree<kArtWords>;
-} // namespace eng::algo
+}

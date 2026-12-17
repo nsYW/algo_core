@@ -1,18 +1,5 @@
 #pragma once
 
-// I-WCOJ: Incremental Witness-Indexed Worst-Case Optimal Relational Join
-// Zero-dependency header-only C++20 reference implementation for Jomini-class
-// dynamic character/dynasty/title/scheme multi-hop relational queries (CK3 / EU5).
-//
-// Hard invariants:
-//   1. 100% deterministic canonical ordering (sorted entity IDs, zero hash nondeterminism).
-//   2. AGM Worst-Case Optimal Join (O(|E|^{3/2}) cyclic triangle bound via galloping leapfrog
-//      + 2-level attribute bitplane filtering; zero O(|E|^2) intermediate blowup).
-//   3. Exact 1-Witness Existential Cache (O(1) self-verified positive witness + monotone
-//      epoch-guarded negative certificate).
-//   4. Exact DBSP Z-set incremental delta-join maintenance (0 mismatches vs full recompute).
-//   5. Zero OS headers, zero third-party deps, baseline SSE2 / pure C++20 safe.
-
 #include "algo_bit_ops.h"
 
 #include <algorithm>
@@ -28,8 +15,6 @@ namespace iwcoj_detail {
 
 using ::eng::algo::bits::Ctz64;
 
-// Exponential galloping lower_bound into sorted uint32_t array [data + pos, data + n).
-// Optimal O(log(gap)) seek for skewed-degree Leapfrog Triejoin intersections.
 [[nodiscard]] inline size_t GallopLowerBound(const uint32_t* data, size_t pos, size_t n, uint32_t target) noexcept {
     if (pos >= n || data[pos] >= target) {
         return pos;
@@ -45,7 +30,6 @@ using ::eng::algo::bits::Ctz64;
     if (hi > n) {
         hi = n;
     }
-    // Binary search in (lo, hi)
     size_t left = lo + 1;
     size_t right = hi;
     while (left < right) {
@@ -59,10 +43,8 @@ using ::eng::algo::bits::Ctz64;
     return left;
 }
 
-} // namespace iwcoj_detail
+}
 
-// 2-level hierarchical attribute bitplanes (L0: 64 entities/word, L1: 4,096 entities/word).
-// Supports O(1) single-bit set/clear/test, O(1) 64-entity word intersection, and monotone epoch tracking.
 class IwcojAttrBitplanes {
 public:
     void Initialize(uint32_t num_entities, uint32_t num_planes) {
@@ -76,7 +58,6 @@ public:
         plane_clear_epoch_.assign(num_planes, 1ULL);
     }
 
-    // Sets attribute bit (returns true if state transitioned 0 -> 1).
     inline bool Set(uint32_t plane, uint32_t entity) noexcept {
         if (plane >= num_planes_ || entity >= num_entities_) return false;
         const size_t w_idx = static_cast<size_t>(plane) * l0_words_per_plane_ + (entity >> 6);
@@ -92,7 +73,6 @@ public:
         return true;
     }
 
-    // Clears attribute bit (returns true if state transitioned 1 -> 0).
     inline bool Clear(uint32_t plane, uint32_t entity) noexcept {
         if (plane >= num_planes_ || entity >= num_entities_) return false;
         const size_t w_idx = static_cast<size_t>(plane) * l0_words_per_plane_ + (entity >> 6);
@@ -120,8 +100,6 @@ public:
         return (num_planes_ >= 64u) ? ~0ULL : ((1ULL << num_planes_) - 1ULL);
     }
 
-    // Tests conjunctive predicate mask: all bits in pos_mask must be 1, all in neg_mask must be 0.
-    // Supports up to 64 attribute planes in compact bitmask representation.
     [[nodiscard]] inline bool MatchesMask(uint32_t entity, uint64_t pos_mask, uint64_t neg_mask) const noexcept {
         if (entity >= num_entities_) {
             return false;
@@ -223,7 +201,6 @@ public:
         }
     }
 
-    // Combined monotone epoch of all transitions that could turn MatchesMask(e, pos, neg) from false -> true.
     [[nodiscard]] inline uint64_t MonotoneTrueEpoch(uint64_t pos_mask, uint64_t neg_mask) const noexcept {
         const uint64_t valid_mask = ValidPlaneMask();
         if ((pos_mask & ~valid_mask) != 0ULL) {
@@ -259,9 +236,6 @@ private:
     std::vector<uint64_t> plane_clear_epoch_;
 };
 
-// Dynamic deterministic bidirectional sorted-adjacency relation R(u, v).
-// Maintains strictly ascending sorted neighbor lists in both directions (Fwd[u] and Rev[v])
-// to power Leapfrog / Galloping WCOJ intersections with 100% deterministic iteration order.
 class IwcojRelIndex {
 public:
     void Initialize(uint32_t num_u, uint32_t num_v, uint32_t reserve_deg = 8u) {
@@ -279,7 +253,6 @@ public:
         }
     }
 
-    // Inserts directed edge (u, v). Returns true iff edge was newly added.
     bool InsertEdge(uint32_t u, uint32_t v) {
         auto& f = fwd_[u];
         auto it = std::lower_bound(f.begin(), f.end(), v);
@@ -296,7 +269,6 @@ public:
         return true;
     }
 
-    // Removes directed edge (u, v). Returns true iff edge existed and was removed.
     bool RemoveEdge(uint32_t u, uint32_t v) noexcept {
         auto& f = fwd_[u];
         auto it = std::lower_bound(f.begin(), f.end(), v);
@@ -314,7 +286,6 @@ public:
         return true;
     }
 
-    // O(log min(deg+(u), deg-(v))) exact edge membership test.
     [[nodiscard]] inline bool HasEdge(uint32_t u, uint32_t v) const noexcept {
         const auto& f = fwd_[u];
         const auto& r = rev_[v];
@@ -344,7 +315,6 @@ private:
     std::vector<uint32_t> fwd_insert_epoch_;
 };
 
-// Canonical triangle tuple (x, y, z) in strictly deterministic lexicographic order.
 struct IwcojTriangle {
     uint32_t x = 0;
     uint32_t y = 0;
@@ -360,7 +330,6 @@ struct IwcojTriangle {
     }
 };
 
-// Conjunctive attribute filter spec for variables (x, y, z).
 struct IwcojPredSpec {
     uint64_t x_pos = 0ULL;
     uint64_t x_neg = 0ULL;
@@ -370,7 +339,6 @@ struct IwcojPredSpec {
     uint64_t z_neg = 0ULL;
 };
 
-// Compact 32-byte (half cache line) existential 1-witness slot per anchor entity x.
 struct alignas(32) IwcojWitnessSlot {
     static constexpr uint8_t kUnknown = 0u;
     static constexpr uint8_t kTrueWitness = 1u;
@@ -397,12 +365,6 @@ struct IwcojTelemetry {
     void Reset() noexcept { *this = IwcojTelemetry{}; }
 };
 
-// Core I-WCOJ Engine supporting:
-//   1. 2-Hop Path / Star Join: R1(x, y) |><| R2(y, z) with bitplane filters P_y(y), P_z(z).
-//   2. 3-Way Cyclic Triangle WCOJ: R1(x, y) |><| R2(y, z) |><| R3(x, z) (AGM-optimal Leapfrog).
-//   3. Existential 1-Witness Cache (`any_*` CK3/EU5 triggers) with O(1) self-verified positive
-//      witness + monotone epoch-guarded negative certificate.
-//   4. Incremental DBSP Delta-Join Maintenance for dynamic edge & attribute mutations (exact Z-set).
 class IwcojEngine {
 public:
     void Initialize(uint32_t num_entities, uint32_t num_attr_planes, uint32_t reserve_deg = 8u) {
@@ -419,8 +381,6 @@ public:
         telemetry_.Reset();
     }
 
-    // Configures the active conjunctive attribute predicate for maintained triangle delta-joins
-    // and resets witness caches & materialized counts to match current graph state.
     void SetTrianglePredicate(const IwcojPredSpec& spec) {
         pred_ = spec;
         const uint64_t valid_mask = attrs_.ValidPlaneMask();
@@ -431,8 +391,6 @@ public:
         RebuildMaterializedTriangleCounts();
     }
 
-    // Galloping Leapfrog intersection of two strictly ascending sorted vectors `a` and `b`,
-    // invoking fn(val) in strictly ascending deterministic order for every match passing (pos_mask, neg_mask).
     template <typename Fn>
     void IntersectGallop(
         const std::vector<uint32_t>& a,
@@ -473,7 +431,6 @@ public:
         }
     }
 
-    // Early-exit variant of Galloping Leapfrog returning first matching value (or 0xFFFFFFFFu).
     [[nodiscard]] uint32_t FindFirstIntersectionGallop(
         const std::vector<uint32_t>& a,
         const std::vector<uint32_t>& b,
@@ -512,8 +469,6 @@ public:
         return 0xFFFFFFFFu;
     }
 
-    // --- 1. Existential 2-Hop Path/Star Query with 1-Witness Cache ---
-    // Tests: exists (y, z) such that R1(x, y) /\ R2(y, z) /\ P_y(y) /\ P_z(z).
     [[nodiscard]] bool ExistsPath2Witness(uint32_t x) noexcept {
         if (!attrs_.MatchesMask(x, pred_.x_pos, pred_.x_neg)) {
             return false;
@@ -558,8 +513,6 @@ public:
         return false;
     }
 
-    // --- 2. Existential 3-Way Cyclic Triangle Query with 1-Witness Cache + WCOJ Leapfrog ---
-    // Tests: exists (y, z) such that R1(x, y) /\ R2(y, z) /\ R3(x, z) /\ P_x(x) /\ P_y(y) /\ P_z(z).
     [[nodiscard]] bool ExistsTriangleWitness(uint32_t x) noexcept {
         if (!attrs_.MatchesMask(x, pred_.x_pos, pred_.x_neg)) {
             return false;
@@ -592,7 +545,6 @@ public:
             return false;
         }
 
-        // WCOJ adaptive frontier choice: iterate the smaller outgoing adjacency list of x.
         if (ys.size() <= zs.size()) {
             for (uint32_t y : ys) {
                 if (!attrs_.MatchesMask(y, pred_.y_pos, pred_.y_neg)) {
@@ -628,7 +580,6 @@ public:
         return false;
     }
 
-    // --- 3. Full AGM-Optimal Cyclic Triangle Enumeration (Canonical Lexicographic Order) ---
     void EnumerateTrianglesWcoj(std::vector<IwcojTriangle>& out) const {
         out.clear();
         auto emit_for_x = [&](uint32_t x) {
@@ -658,9 +609,6 @@ public:
         }
     }
 
-    // --- 4. Incremental DBSP Delta-Join Mutations (Exact Z-set Multiplicity Maintenance) ---
-    // Every mutation updates R1/R2/R3 or Attrs AND incrementally maintains tri_count_by_x_ & total_triangles_
-    // with 0 mismatches vs full recomputation, invoking optional callback(x, y, z, +1/-1).
     template <typename DeltaFn>
     bool InsertR1(uint32_t x, uint32_t y, DeltaFn&& on_delta) {
         if (!r1_.InsertEdge(x, y)) return false;
@@ -745,7 +693,6 @@ public:
         return true;
     }
 
-    // Exact 3-phase DBSP telescoping attribute mutation (zero double-counting even on self-loops!).
     template <typename DeltaFn>
     bool SetAttr(uint32_t plane, uint32_t e, bool value, DeltaFn&& on_delta) {
         const bool old_px = attrs_.MatchesMask(e, pred_.x_pos, pred_.x_neg);
@@ -767,7 +714,6 @@ public:
         auto match_y_new = [&](uint32_t u) noexcept { return (u == e) ? new_py : attrs_.MatchesMask(u, pred_.y_pos, pred_.y_neg); };
         (void)match_x_old;
 
-        // Phase 1: (new_px - old_px) * old_py * old_pz
         if (new_px != old_px) {
             const int32_t sgn = new_px ? +1 : -1;
             const auto& ys = r1_.Fwd(e);
@@ -781,7 +727,6 @@ public:
                 }
             }
         }
-        // Phase 2: new_px * (new_py - old_py) * old_pz
         if (new_py != old_py) {
             const int32_t sgn = new_py ? +1 : -1;
             const auto& xs = r1_.Rev(e);
@@ -795,7 +740,6 @@ public:
                 }
             }
         }
-        // Phase 3: new_px * new_py * (new_pz - old_pz)
         if (new_pz != old_pz) {
             const int32_t sgn = new_pz ? +1 : -1;
             const auto& xs = r3_.Rev(e);
@@ -812,7 +756,6 @@ public:
         return true;
     }
 
-    // Convenience no-callback overloads.
     bool InsertR1(uint32_t x, uint32_t y) { return InsertR1(x, y, [](uint32_t, uint32_t, uint32_t, int32_t) {}); }
     bool RemoveR1(uint32_t x, uint32_t y) { return RemoveR1(x, y, [](uint32_t, uint32_t, uint32_t, int32_t) {}); }
     bool InsertR2(uint32_t y, uint32_t z) { return InsertR2(y, z, [](uint32_t, uint32_t, uint32_t, int32_t) {}); }
@@ -823,7 +766,6 @@ public:
 
     [[nodiscard]] int64_t TotalTriangles() const noexcept { return total_triangles_; }
     [[nodiscard]] int64_t TriangleCountForAnchor(uint32_t x) const noexcept { return tri_count_by_x_[x]; }
-    // O(1) DBSP-maintained existential trigger query (1 L1 integer load; 0 false invalidations).
     [[nodiscard]] inline bool ExistsTriangleMaintained(uint32_t x) const noexcept { return tri_count_by_x_[x] > 0; }
     [[nodiscard]] const IwcojAttrBitplanes& Attrs() const noexcept { return attrs_; }
     [[nodiscard]] const IwcojRelIndex& R1() const noexcept { return r1_; }
@@ -849,7 +791,6 @@ private:
         on_delta(x, y, z, sgn);
     }
 
-    // Per-anchor monotone insert epoch: R1/R3 insertions on other anchors u != x do NOT invalidate x!
     [[nodiscard]] inline uint64_t Path2MonotoneInsertEpoch(uint32_t x) const noexcept {
         return static_cast<uint64_t>(r1_.FwdInsertEpoch(x)) + r2_.InsertEpoch() +
                attrs_.MonotoneTrueEpoch(pred_.y_pos, pred_.y_neg) +
@@ -893,4 +834,4 @@ private:
     IwcojTelemetry telemetry_{};
 };
 
-} // namespace eng::algo
+}

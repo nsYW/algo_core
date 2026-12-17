@@ -93,8 +93,6 @@ private:
 
 static_assert(sizeof(Bitset256) == 32u, "Bitset256 must be tightly packed 32 bytes for SoA layout");
 
-// Zero-padding SoA index: stores tightly packed 32-byte req bitsets and 4-byte item IDs
-// in parallel arrays and dispatches whole-batch AVX2/scalar queries with 1 vzerooupper.
 class KSwiBitsetIndexSoA {
 public:
     void Clear() noexcept {

@@ -127,7 +127,6 @@ inline void SdfSweepFull2D(SdfCell2D* cells, uint32_t width, uint32_t height) no
     }
 }
 
-// Exact O(n) 1D EDT; caller supplies scratch buffers v_buf[n] and z_buf[n + 1].
 inline void SdfRowSweepParabola(const int32_t* f,
                                 int32_t* d,
                                 uint32_t n,
@@ -385,7 +384,6 @@ struct SdfRegionCacheEntry {
     }
 };
 
-// Direct-mapped bounded-memory 128-bit shape-hash SDF cache (caller provides synchronization).
 template <uint32_t NumSlots = 256u, size_t MaxBytes = 12u * 1024u * 1024u>
 struct SdfRegionCache {
     static_assert(NumSlots >= 2u && (NumSlots & (NumSlots - 1u)) == 0u,
@@ -465,7 +463,7 @@ struct SdfRegionCache {
     }
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::SdfCell2D;
@@ -484,4 +482,4 @@ using ::algo_core::HashBitmaskShape128;
 using ::algo_core::SdfRegionCacheKey;
 using ::algo_core::SdfRegionCacheEntry;
 using ::algo_core::SdfRegionCache;
-} // namespace eng::algo
+}

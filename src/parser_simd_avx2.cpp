@@ -171,7 +171,6 @@ int32_t FindNewlineAvx2(const uint8_t* data, int32_t pos, int32_t total) {
 }
 
 static inline void CopySmallLt32(uint8_t* dst, const uint8_t* src, size_t n) noexcept {
-    // n is guaranteed in [1, 31]; forward order keeps dst <= src overlap safe.
     size_t off = 0u;
     if (n >= 16u) {
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),
@@ -245,10 +244,7 @@ size_t NormalizeCrLfAvx2(const uint8_t* src, size_t len, uint8_t* dst, bool& car
         i = p;
     } else {
         if (!dst) return 0u;
-        // Guard in-place expansion when dst == src && carry_cr:
-        // output can exceed input index by 1 byte unless src[0] == '\n'.
-        // Shifting src forward by 1 byte (caller contract: dst capacity >= len + 1)
-        // restores dst + out <= src + i for all scalar and AVX2 iterations.
+        // In-place dst == src with carry_cr expands by 1 byte unless src[0] == '\n' (requires dst cap >= len + 1).
         if (dst == src && src[0] != '\n') {
             std::memmove(dst + 1, src, len);
             src = dst + 1;

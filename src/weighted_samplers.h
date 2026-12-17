@@ -50,7 +50,7 @@ constexpr uint64_t SplitMix64Step(uint64_t& state) noexcept {
     return z ^ (z >> 31);
 }
 
-} // namespace sampler_detail
+}
 
 [[nodiscard]] inline uint64_t LemireBoundedU64(uint64_t rng_val, uint64_t range) noexcept {
     if (range == 0ULL) return 0ULL;
@@ -61,7 +61,6 @@ constexpr uint64_t SplitMix64Step(uint64_t& state) noexcept {
     (void)_umul128(rng_val, range, &hi);
     return hi;
 #else
-    // Portable 64x64 -> high 64-bit fallback
     const uint64_t a0 = rng_val & 0xFFFFFFFFULL;
     const uint64_t a1 = rng_val >> 32;
     const uint64_t b0 = range & 0xFFFFFFFFULL;
@@ -75,7 +74,6 @@ constexpr uint64_t SplitMix64Step(uint64_t& state) noexcept {
 #endif
 }
 
-// Pure-integer Vose Alias Table (scaled[i] = w[i] * N against threshold S = sum(w[i])).
 class alignas(8) DeterministicAliasTable {
 public:
     DeterministicAliasTable() = default;
@@ -121,8 +119,6 @@ public:
 
             prob_[l]  = scaled[l];
             alias_[l] = g;
-            // Overflow-safe exact integer update: scaled[g] >= sum_ and scaled[l] < sum_,
-            // so (scaled[g] - sum_) + scaled[l] < scaled[g] never overflows uint64_t.
             scaled[g] = (scaled[g] - sum_) + scaled[l];
             if (scaled[g] < sum_) {
                 small_stk.push_back(g);
@@ -210,7 +206,6 @@ public:
         }
     }
 
-    // O(log N) incremental weight delta (clamps cleanly at 0 if delta < -weights_[index]).
     void AddWeight(size_t index, int64_t delta) noexcept {
         if (index >= n_ || delta == 0) return;
         const uint64_t old_w = weights_[index];
@@ -245,8 +240,6 @@ public:
         }
     }
 
-    // O(log N) branchless power-of-2 descent: u64_target in [0, TotalWeight()).
-    // Unused tail entries in bit_ hold UINT64_MAX so every read is in-bounds and branchless.
     [[nodiscard]] size_t SampleByPrefix(uint64_t u64_target) const noexcept {
         if (n_ == 0u || total_ == 0ULL) return 0u;
         if (u64_target >= total_) {
@@ -279,10 +272,9 @@ private:
     size_t                max_step_ = 0u;
     uint64_t              total_    = 0ULL;
     std::vector<uint64_t> weights_;
-    std::vector<uint64_t> bit_; // 1-indexed, padded to 2 * max_step_ with UINT64_MAX sentinels
+    std::vector<uint64_t> bit_;
 };
 
-// O(1) update / O(1) expected rejection sampler across 64 log2-weight buckets (accept prob >= 1/2).
 class alignas(8) PowerOfTwoDynamicSampler {
 public:
     static constexpr uint32_t kNumBuckets    = 64u;
@@ -440,4 +432,4 @@ private:
     uint64_t                                    total_weight_ = 0ULL;
 };
 
-} // namespace eng::algo
+}

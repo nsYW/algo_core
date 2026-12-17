@@ -70,13 +70,9 @@ ALGO_CORE_FORCEINLINE uint64_t HashMemoKey64(const KeyT& key) noexcept {
 template <typename T>
 using MemoAtomicWordBox = ::eng::algo::detail::AtomicWordBox<T>;
 
-} // namespace detail
+}
 
-// Red-team-verified bit-31 partitioned TLS direct-mapped memo table.
-// Separates tag namespaces so main-thread recursive scopes and worker-thread global epochs can never collide:
-//   - Main thread:   tag = 0x80000000u | local_gen   (local_gen in [1, 0x7FFFFFFF], wrap-safe with slot clear)
-//   - Worker thread: tag = global_epoch & 0x7FFFFFFFu (mapped to [1, 0x7FFFFFFF], wrap-safe with worker-slot clear)
-// Designed for thread_local storage (zero atomics, zero dynamic allocs, zero destructors).
+// Bit-31 partitions tags: main uses 0x80000000|local_gen, workers use global_epoch & 0x7FFFFFFF.
 template <typename KeyT, typename ValT, size_t N = 256u>
 class Bit31PartitionedTlsMemo {
     static_assert(N >= 2u && (N & (N - 1u)) == 0u,
@@ -156,9 +152,6 @@ public:
         uint32_t                 tag_;
     };
 
-    // Acquires the current bit-31 partitioned tag.
-    // On main thread: advances local_gen when depth == 0, reuses current main tag when nested (depth > 0).
-    // On worker thread: derives bit-31-clear tag from global_epoch with wrap-safe clearing.
     [[nodiscard]] ALGO_CORE_FORCEINLINE uint32_t AcquireTag(bool is_main, uint64_t global_epoch) noexcept {
         if (is_main) {
             if (depth_ == 0u) {
@@ -260,8 +253,6 @@ public:
     [[nodiscard]] uint32_t MainLocalGen() const noexcept { return local_gen_; }
 };
 
-// 64-bit epoch-stamped lock-free seqlock cache with O(1) epoch invalidation.
-// Uses cache-line-aligned slots and C++20 std::atomic_ref word copies to avoid torn reads/UB.
 template <typename KeyT, typename ValT, size_t N = 1024u>
 class EpochSeqlockCache {
     static_assert(N >= 1u && (N & (N - 1u)) == 0u,
@@ -294,7 +285,6 @@ public:
         return epoch_.load(std::memory_order_acquire);
     }
 
-    // O(1) cache invalidation by advancing the 64-bit epoch counter.
     uint64_t Invalidate() noexcept {
         uint64_t next = epoch_.fetch_add(1ULL, std::memory_order_acq_rel) + 1ULL;
         if (next == 0ULL) [[unlikely]] {
@@ -411,9 +401,9 @@ public:
     }
 };
 
-} // namespace algo
+}
 
 namespace eng::algo {
 using ::algo::Bit31PartitionedTlsMemo;
 using ::algo::EpochSeqlockCache;
-} // namespace eng::algo
+}

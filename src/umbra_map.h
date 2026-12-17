@@ -36,13 +36,11 @@ __forceinline uint64_t HashStringView64(std::string_view sv) noexcept {
     return HashStringView64(sv.data(), sv.size());
 }
 
-// Branchless 64-bit SWAR ASCII tolower: maps ['A'..'Z'] -> ['a'..'z'] and leaves
-// all other bytes in [0x00..0xFF] (including non-ASCII >= 0x80) bit-identically untouched.
 constexpr uint64_t SwarLowerAscii8(uint64_t w) noexcept {
     constexpr uint64_t kLo7 = 0x7F7F7F7F7F7F7F7FULL;
     constexpr uint64_t kHi1 = 0x8080808080808080ULL;
-    constexpr uint64_t kGeA = 0x3F3F3F3F3F3F3F3FULL; // 0x80 - 'A'
-    constexpr uint64_t kGtZ = 0x2525252525252525ULL; // 0x80 - ('Z' + 1)
+    constexpr uint64_t kGeA = 0x3F3F3F3F3F3F3F3FULL;
+    constexpr uint64_t kGtZ = 0x2525252525252525ULL;
     const uint64_t lo7   = w & kLo7;
     const uint64_t upper = ((lo7 + kGeA) ^ (lo7 + kGtZ)) & ~w & kHi1;
     return w | (upper >> 2);
@@ -63,7 +61,7 @@ constexpr bool VerifySwarLowerAscii8() noexcept {
     return true;
 }
 static_assert(VerifySwarLowerAscii8(), "SwarLowerAscii8 must be bit-exact over 0x00..0xFF");
-} // namespace detail
+}
 
 __forceinline uint64_t HashLowerAscii64(const char* s, size_t len) noexcept {
     uint64_t h = 0x9E3779B97F4A7C15ULL ^ (static_cast<uint64_t>(len) * 0xBF58476D1CE4E5B9ULL);

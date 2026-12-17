@@ -14,7 +14,7 @@ struct SimdCaps {
     bool has_popcnt               = false;
     bool has_avx2_full            = false;
     bool has_lzcnt                = false;
-    // Extended capabilities appended at the end for ABI compatibility:
+    // Append-only fields for ABI compatibility.
     bool has_fast_bmi2_pdep       = false;
     bool has_avx512_vl_bw         = false;
     bool has_zen4_slow_vpcompress = false;
@@ -30,12 +30,12 @@ inline SimdCaps ProbeSimdCapsOnce() noexcept {
     const int max_leaf = regs[0];
     if (max_leaf < 1) return c;
 
-    const bool is_amd = (static_cast<uint32_t>(regs[1]) == 0x68747541u && // "Auth"
-                         static_cast<uint32_t>(regs[3]) == 0x69746E65u && // "enti"
-                         static_cast<uint32_t>(regs[2]) == 0x444D4163u);  // "cAMD"
-    const bool is_intel = (static_cast<uint32_t>(regs[1]) == 0x756E6547u && // "Genu"
-                           static_cast<uint32_t>(regs[3]) == 0x49656E69u && // "ineI"
-                           static_cast<uint32_t>(regs[2]) == 0x6C65746Eu);  // "ntel"
+    const bool is_amd = (static_cast<uint32_t>(regs[1]) == 0x68747541u &&
+                         static_cast<uint32_t>(regs[3]) == 0x69746E65u &&
+                         static_cast<uint32_t>(regs[2]) == 0x444D4163u);
+    const bool is_intel = (static_cast<uint32_t>(regs[1]) == 0x756E6547u &&
+                           static_cast<uint32_t>(regs[3]) == 0x49656E69u &&
+                           static_cast<uint32_t>(regs[2]) == 0x6C65746Eu);
 
     __cpuidex(regs, 1, 0);
     const uint32_t eax1     = static_cast<uint32_t>(regs[0]);
@@ -89,15 +89,15 @@ inline SimdCaps ProbeSimdCapsOnce() noexcept {
     c.has_zen4_slow_vpcompress = is_amd && family == 0x19u &&
         ((model >= 0x10u && model <= 0x1Fu) || (model >= 0x60u && model <= 0x7Fu));
 
-    // Intel Family 6 Sandy Bridge .. Skylake/Comet Lake cores suffer POPCNT false dest dependency.
+    // Intel Family 6 Sandy Bridge..Comet Lake cores suffer POPCNT false destination dependency.
     if (c.has_popcnt && is_intel && family == 0x06u) {
         switch (model) {
-            case 0x2Au: case 0x2Du: // Sandy Bridge
-            case 0x3Au: case 0x3Eu: // Ivy Bridge
-            case 0x3Cu: case 0x3Fu: case 0x45u: case 0x46u: // Haswell
-            case 0x3Du: case 0x47u: case 0x4Fu: case 0x56u: // Broadwell
-            case 0x4Eu: case 0x5Eu: case 0x55u: // Skylake / Cascade / Cooper Lake
-            case 0x8Eu: case 0x9Eu: case 0xA5u: case 0xA6u: // Kaby / Coffee / Comet Lake
+            case 0x2Au: case 0x2Du:
+            case 0x3Au: case 0x3Eu:
+            case 0x3Cu: case 0x3Fu: case 0x45u: case 0x46u:
+            case 0x3Du: case 0x47u: case 0x4Fu: case 0x56u:
+            case 0x4Eu: case 0x5Eu: case 0x55u:
+            case 0x8Eu: case 0x9Eu: case 0xA5u: case 0xA6u:
                 c.is_skylake_popcnt_dep = true;
                 break;
             default:

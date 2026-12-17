@@ -46,7 +46,7 @@ inline uint8_t SubBorrow64(uint64_t a, uint64_t b, uint64_t& out) noexcept {
 #endif
 }
 
-} // namespace jzmc_detail
+}
 
 struct alignas(8) JzmcMask512 {
     static constexpr uint32_t kBits  = 512u;
@@ -148,23 +148,20 @@ struct alignas(8) JzmcChanMetaI64 {
 static_assert(sizeof(JzmcChanMetaI64) == 24u && alignof(JzmcChanMetaI64) == 8u,
               "JzmcChanMetaI64 must be 24 bytes");
 
-// Saturation-immunity invariant: (P[lane] | N[lane]) <= 0x7FFFFFFFULL implies
-// all permutation partial sums stay in [-(2^31-1), 2^31-1] and int32(P - N) is exact.
+// Invariant: (P | N) <= 0x7FFFFFFF guarantees all partial sums stay in [-2^31+1, 2^31-1].
 struct alignas(8) JzmcSlab8I32 {
     static constexpr uint32_t kLanes     = 8u;
     static constexpr uint64_t kSafeLimit = 0x7FFFFFFFULL;
 
-    uint64_t P[8]{};    // +0   (64 B): exact sum of positive terms
-    uint64_t N[8]{};    // +64  (64 B): exact sum of magnitudes of negative terms
-    int32_t  out[8]{};  // +128 (32 B): last published clamped int32_t output
-    uint32_t meta[8]{}; // +160 (32 B): per-channel epoch/flags
+    uint64_t P[8]{};
+    uint64_t N[8]{};
+    int32_t  out[8]{};
+    uint32_t meta[8]{};
 
     void Clear() noexcept {
         std::memset(this, 0, sizeof(*this));
     }
 
-    // Apply (+v if is_add, -v if !is_add) to lane in [0..7].
-    // Returns true if the lane satisfies the 2-cycle saturation-immunity certificate.
     bool ApplyTerm(uint32_t lane, int32_t v, bool is_add) noexcept {
         if (v == 0 || lane >= kLanes) {
             return (lane < kLanes) ? IsSaturationSafe(lane) : false;
@@ -174,7 +171,7 @@ struct alignas(8) JzmcSlab8I32 {
             const uint64_t mag = static_cast<uint64_t>(v64);
             P[lane] = is_add ? (P[lane] + mag) : (P[lane] - mag);
         } else {
-            const uint64_t mag = static_cast<uint64_t>(-v64); // INT32_MIN safe
+            const uint64_t mag = static_cast<uint64_t>(-v64);
             N[lane] = is_add ? (N[lane] + mag) : (N[lane] - mag);
         }
         return IsSaturationSafe(lane);
@@ -184,7 +181,6 @@ struct alignas(8) JzmcSlab8I32 {
         return ((P[lane] | N[lane]) <= kSafeLimit);
     }
 
-    // Exact signed sum; precondition: IsSaturationSafe(lane) == true.
     [[nodiscard]] int32_t ExactSum(uint32_t lane) const noexcept {
         return static_cast<int32_t>(
             static_cast<int64_t>(P[lane]) - static_cast<int64_t>(N[lane]));
@@ -198,22 +194,20 @@ struct alignas(8) JzmcSlab8I32 {
 static_assert(sizeof(JzmcSlab8I32) == 192u && alignof(JzmcSlab8I32) == 8u,
               "JzmcSlab8I32 must be 192 bytes with 8-byte alignment");
 
-// Saturation-immunity invariant: ovf_cnt == 0 (via _addcarry_u64/_subborrow_u64) and
-// ((P | N) >> 63) == 0 imply all permutation partial sums stay in [-(2^63-1), 2^63-1].
+// Invariant: ovf_cnt == 0 and ((P | N) >> 63) == 0 guarantee no partial sum overflows int64_t.
 struct alignas(8) JzmcSlab4I64 {
     static constexpr uint32_t kLanes = 4u;
 
-    uint64_t P[4]{};       // +0   (32 B): low 64 bits of positive term sum
-    uint64_t N[4]{};       // +32  (32 B): low 64 bits of negative magnitude sum
-    int64_t  out[4]{};     // +64  (32 B): last published clamped int64_t output
-    uint32_t meta[4]{};    // +96  (16 B): per-channel epoch/flags
-    uint32_t ovf_cnt[4]{}; // +112 (16 B): _addcarry_u64/_subborrow_u64 carry count
+    uint64_t P[4]{};
+    uint64_t N[4]{};
+    int64_t  out[4]{};
+    uint32_t meta[4]{};
+    uint32_t ovf_cnt[4]{};
 
     void Clear() noexcept {
         std::memset(this, 0, sizeof(*this));
     }
 
-    // Returns true if the lane satisfies saturation immunity.
     bool ApplyTerm(uint32_t lane, int64_t v, bool is_add) noexcept {
         if (v == 0 || lane >= kLanes) {
             return (lane < kLanes) ? IsSaturationSafe(lane) : false;
@@ -228,7 +222,7 @@ struct alignas(8) JzmcSlab4I64 {
             }
             P[lane] = res;
         } else {
-            // Avoid UB on INT64_MIN negation via unsigned two's complement
+            // Avoid UB on INT64_MIN negation via unsigned two's complement.
             const uint64_t mag = 0ULL - static_cast<uint64_t>(v);
             uint64_t res = 0ULL;
             if (is_add) {
@@ -245,7 +239,6 @@ struct alignas(8) JzmcSlab4I64 {
         return (ovf_cnt[lane] == 0u) && (((P[lane] | N[lane]) >> 63) == 0ULL);
     }
 
-    // Exact signed sum; precondition: IsSaturationSafe(lane) == true.
     [[nodiscard]] int64_t ExactSum(uint32_t lane) const noexcept {
         return static_cast<int64_t>(P[lane]) - static_cast<int64_t>(N[lane]);
     }
@@ -263,27 +256,26 @@ static constexpr uint16_t kJzmcFlagScale1e5 = 1u << 0;
 static constexpr uint16_t kJzmcFlagDynTail  = 1u << 1;
 
 struct alignas(8) JzmcNodeHeaderV2 {
-    JzmcMask512 dirty_mask{};                     // Line 0 (64 B): dirty channels [0..511]
-    JzmcMask512 changed_mask{};                   // Line 1 (64 B): post-clamp changed channels
-    JzmcMask512 sat_fallback_mask{};              // Line 2 (64 B): channels requiring ordered replay
-    // Line 3 (64 B): control metadata + dynamic tail versioning
-    uint64_t    slab_present_mask = 0ULL;         // +0  (8 B): presence mask (64 slabs for i32)
-    uint32_t    slab_lut_idx      = 0u;           // +8  (4 B): slab index table offset
-    uint32_t    entity_id         = 0u;           // +12 (4 B)
-    uint32_t    parent_node_id    = kJzmcInvalidIdx; // +16 (4 B)
-    uint32_t    dirty_next        = kJzmcInvalidIdx; // +20 (4 B): intrusive dirty wave list
-    uint32_t    first_edge_idx    = 0u;           // +24 (4 B): CSR outgoing edge start
-    uint32_t    scaled_src_offset = 0u;           // +28 (4 B): scaled source state offset
-    uint16_t    edge_count        = 0u;           // +32 (2 B)
-    uint16_t    topo_wave         = 0u;           // +34 (2 B)
-    uint16_t    scaled_src_count  = 0u;           // +36 (2 B)
-    uint16_t    flags             = 0u;           // +38 (2 B): kJzmcFlagScale1e5 | kJzmcFlagDynTail
-    uint32_t    dyn_tail_head     = kJzmcInvalidIdx; // +40 (4 B): dynamic tail (>511) head
-    uint32_t    dyn_changed_ver   = 0u;           // +44 (4 B): O(1) dynamic tail early-cutoff ver
-    uint32_t    node_epoch        = 0u;           // +48 (4 B): outer memoization epoch link
-    uint16_t    dyn_tail_count    = 0u;           // +52 (2 B): active dynamic tail channels
-    uint16_t    dyn_dirty_count   = 0u;           // +54 (2 B): dirty dynamic tail channels
-    uint8_t     pad[8]{};                         // +56..63
+    JzmcMask512 dirty_mask{};
+    JzmcMask512 changed_mask{};
+    JzmcMask512 sat_fallback_mask{};
+    uint64_t    slab_present_mask = 0ULL;
+    uint32_t    slab_lut_idx      = 0u;
+    uint32_t    entity_id         = 0u;
+    uint32_t    parent_node_id    = kJzmcInvalidIdx;
+    uint32_t    dirty_next        = kJzmcInvalidIdx;
+    uint32_t    first_edge_idx    = 0u;
+    uint32_t    scaled_src_offset = 0u;
+    uint16_t    edge_count        = 0u;
+    uint16_t    topo_wave         = 0u;
+    uint16_t    scaled_src_count  = 0u;
+    uint16_t    flags             = 0u;
+    uint32_t    dyn_tail_head     = kJzmcInvalidIdx;
+    uint32_t    dyn_changed_ver   = 0u;
+    uint32_t    node_epoch        = 0u;
+    uint16_t    dyn_tail_count    = 0u;
+    uint16_t    dyn_dirty_count   = 0u;
+    uint8_t     pad[8]{};
 };
 static_assert(sizeof(JzmcNodeHeaderV2) == 256u && alignof(JzmcNodeHeaderV2) == 8u,
               "JzmcNodeHeaderV2 must be 256 bytes with 8-byte alignment");
@@ -308,9 +300,6 @@ inline void JzmcApplyTermI64(JzmcNodeHeaderV2& hdr, JzmcSlab4I64& slab,
     }
 }
 
-// Commit dirty 1e3 int32_t channels, populating hdr.changed_mask with only
-// channels whose post-clamp value actually changed (early cutoff on clamping).
-// OrderedReplayFn signature: int32_t(uint32_t entity_id, uint32_t channel)
 template <typename OrderedReplayFn>
 inline bool JzmcCommitNodeI32(JzmcNodeHeaderV2& hdr,
                               const uint32_t* slab_lut,
@@ -337,7 +326,6 @@ inline bool JzmcCommitNodeI32(JzmcNodeHeaderV2& hdr,
                 ((fb & (1ULL << b)) != 0ULL) || ((meta.flags & kJzmcChanNonLinearOrdered) != 0u);
             if (force_ordered) {
                 next_out = ordered_replay_fn(hdr.entity_id, m);
-                // Self-heal once accumulators return inside safe certificate domain
                 if ((meta.flags & kJzmcChanNonLinearOrdered) == 0u && slab.IsSaturationSafe(lane)) {
                     hdr.sat_fallback_mask.mask[w] &= ~(1ULL << b);
                 }
@@ -356,8 +344,6 @@ inline bool JzmcCommitNodeI32(JzmcNodeHeaderV2& hdr,
     return any_changed != 0ULL;
 }
 
-// Commit dirty 1e5 int64_t channels with saturation fallback & self-healing.
-// OrderedReplayFn signature: int64_t(uint32_t entity_id, uint32_t channel)
 template <typename OrderedReplayFn>
 inline bool JzmcCommitNodeI64(JzmcNodeHeaderV2& hdr,
                               const uint32_t* slab_lut,
@@ -402,7 +388,6 @@ inline bool JzmcCommitNodeI64(JzmcNodeHeaderV2& hdr,
     return any_changed != 0ULL;
 }
 
-// Cancels matching (+v / -v) deltas before application to prevent transient spike saturation.
 template <typename ValT>
 struct alignas(8) JzmcDeltaTerm {
     uint32_t channel = 0u;
@@ -425,7 +410,7 @@ inline size_t JzmcCancelBatchInPlace(std::vector<JzmcDeltaTerm<ValT>>& terms) {
               [](const JzmcDeltaTerm<ValT>& a, const JzmcDeltaTerm<ValT>& b) noexcept {
                   if (a.channel != b.channel) return a.channel < b.channel;
                   if (a.value != b.value) return a.value < b.value;
-                  return a.is_add > b.is_add; // adds before removes for identical (channel, value)
+                  return a.is_add > b.is_add;
               });
     size_t out = 0u;
     size_t i   = 0u;
@@ -458,18 +443,17 @@ inline size_t JzmcCancelBatchInPlace(std::vector<JzmcDeltaTerm<ValT>>& terms) {
     return out;
 }
 
-// 32 B L0 guarded inline cache: len <= 12 compares inline_12 directly;
-// len > 12 hits ONLY when both caller and slot assert immutable RO-arena residency.
+// len > 12 hits only when both caller and slot assert immutable RO-arena residency.
 struct alignas(8) VarIcSlot {
     static constexpr uint32_t kFlagRoArena  = 0x80000000u;
     static constexpr uint32_t kLenMask      = 0x7FFFFFFFu;
     static constexpr uint32_t kInlineMaxLen = 12u;
 
-    const char* cached_ptr       = nullptr; // +0  (8 B): RO-arena string ptr (long strings only)
-    uint32_t    len_and_flags    = 0u;      // +8  (4 B): [31]=is_ro_arena, [30:0]=len
-    uint32_t    fnv32            = 0u;      // +12 (4 B): cached FNV-1a 32-bit hash
-    char        inline_12[12]{};            // +16 (12 B): 12 B inline string / prefix
-    uint32_t    intern_and_epoch = 0u;      // +28 (4 B): [31:16]=gen_epoch16, [15:0]=intern_id
+    const char* cached_ptr       = nullptr;
+    uint32_t    len_and_flags    = 0u;
+    uint32_t    fnv32            = 0u;
+    char        inline_12[12]{};
+    uint32_t    intern_and_epoch = 0u;
 
     void Clear() noexcept {
         cached_ptr       = nullptr;
@@ -531,7 +515,6 @@ struct alignas(8) VarIcSlot {
             std::memcpy(&b1, probe + 8u, 4u);
             return (a0 == b0) && (a1 == b1);
         }
-        // len > 12: strictly require verified immutable RO-arena residency
         if (!is_ro_arena || !IsRoArena() || cached_ptr != ptr) {
             return false;
         }
@@ -541,7 +524,6 @@ struct alignas(8) VarIcSlot {
 static_assert(sizeof(VarIcSlot) == 32u && alignof(VarIcSlot) == 8u,
               "VarIcSlot must be 32 bytes with 8-byte alignment");
 
-// 8 KB L0 256-slot guarded inline cache (stack/TLS-safe alignas(8))
 struct alignas(8) VarIcCache256 {
     static constexpr uint32_t kNumSlots = 256u;
     static constexpr uint32_t kSlotMask = kNumSlots - 1u;
@@ -585,4 +567,4 @@ struct alignas(8) VarIcCache256 {
     }
 };
 
-} // namespace eng::algo
+}

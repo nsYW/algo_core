@@ -42,8 +42,6 @@ inline void SimdFill32(uint32_t* dst, size_t count, uint32_t val) noexcept {
     }
 }
 
-// 100% bit-exact floor(sqrt(x)) for all uint32_t using hardware sqrtsd (IEEE-754 double has
-// 53-bit significand, strictly exact for every 32-bit integer) + defensive 1-step correction.
 inline uint32_t ExactISqrt32(uint32_t x) noexcept {
     if (x == 0u) return 0u;
     const __m128d d = _mm_set_sd(static_cast<double>(x));
@@ -57,13 +55,11 @@ inline uint32_t ExactISqrt32(uint32_t x) noexcept {
     return r;
 }
 
-// 100% bit-exact floor(sqrt(x)) for all uint64_t using hardware sqrtsd + Newton/correction.
 inline uint64_t ExactISqrt64(uint64_t x) noexcept {
     if (x == 0ULL) return 0ULL;
     const __m128d d = _mm_set_sd(static_cast<double>(x));
     uint64_t r = static_cast<uint64_t>(_mm_cvtsd_f64(_mm_sqrt_sd(d, d)));
     if (r > 0xFFFFFFFFULL) r = 0xFFFFFFFFULL;
-    // One Newton step fixes any double-precision rounding error for x >= 2^53.
     if (r > 0ULL) {
         r = (r + x / r) >> 1;
     }
@@ -72,8 +68,6 @@ inline uint64_t ExactISqrt64(uint64_t x) noexcept {
     return r;
 }
 
-// Branchless lower_bound returning index in [0, n] of first element with proj(arr[i]) >= key.
-// Compiles to CMOV on x86-64, eliminating branch mispredictions on random lookups.
 template <typename T, typename KeyT, typename ProjFn>
 inline size_t BranchlessLowerBound(const T* arr, size_t n, const KeyT& key, ProjFn proj) noexcept {
     size_t base = 0u;
@@ -89,4 +83,4 @@ inline size_t BranchlessLowerBound(const T* arr, size_t n, const KeyT& key, Proj
     return base;
 }
 
-} // namespace eng::algo
+}

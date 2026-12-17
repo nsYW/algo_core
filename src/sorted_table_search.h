@@ -9,8 +9,6 @@
 
 namespace eng::algo {
 
-// Branchless lower_bound on a sorted array of Stride-byte records whose first 4 bytes are uint32_t key.
-// Returns index in [0, count] of first element with entry.key >= key.
 template <size_t Stride = 16>
 [[nodiscard]] inline size_t LowerBoundStrideU32Branchless(const void* base,
                                                           size_t count,
@@ -24,7 +22,6 @@ template <size_t Stride = 16>
         const size_t half = len >> 1;
         uint32_t mid_key = 0u;
         std::memcpy(&mid_key, bytes + (lo + half) * Stride, sizeof(uint32_t));
-        // Compiles to cmp + cmovb/cmovae on x86-64 (zero branch mispredictions).
         lo  = (mid_key < key) ? (lo + half) : lo;
         len -= half;
     }
@@ -33,7 +30,6 @@ template <size_t Stride = 16>
     return lo + static_cast<size_t>(final_key < key);
 }
 
-// Exact-match lookup returning index in [0, count) or -1 if absent.
 template <size_t Stride = 16>
 [[nodiscard]] inline int32_t FindSortedStrideU32Branchless(const void* base,
                                                            size_t count,
@@ -47,8 +43,6 @@ template <size_t Stride = 16>
     return -1;
 }
 
-// Runtime-dispatched exact-match lookup on sorted 16-byte-stride { uint32_t key, ... } table.
-// Uses branchless binary search + zero-gather AVX2 narrowing when AVX2 is available, scalar otherwise.
 [[nodiscard]] inline int32_t FindSortedStride16U32Dispatch(const void* records,
                                                            int32_t count,
                                                            uint32_t needle) noexcept {
@@ -86,4 +80,4 @@ template <size_t Stride = 16>
     return w;
 }
 
-} // namespace eng::algo
+}

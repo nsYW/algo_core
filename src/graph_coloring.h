@@ -198,7 +198,7 @@ inline void BuildColorBuckets(int32_t n,
     return true;
 }
 
-} // namespace detail
+}
 
 template <typename DstT>
 inline void ComputeDistance1Coloring(int32_t n,
@@ -407,7 +407,7 @@ template <typename DstT>
                                 res.num_colors);
 }
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::GraphColoringResult;
@@ -416,4 +416,4 @@ using ::algo_core::ComputeDistance1Coloring;
 using ::algo_core::ComputeDistance2Coloring;
 using ::algo_core::VerifyDistance1Valid;
 using ::algo_core::VerifyDistance2Valid;
-} // namespace eng::algo
+}

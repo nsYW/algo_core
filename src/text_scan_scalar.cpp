@@ -17,8 +17,7 @@ SimdLevel DetectSimdLevel() {
 
 size_t NormalizeCrLfScalar(const uint8_t* src, size_t len, uint8_t* dst, bool& carry_cr) {
     if (len == 0u || !src || !dst) return 0u;
-    // Guard in-place expansion when dst == src && carry_cr:
-    // output can exceed input index by 1 byte unless src[0] == '\n'.
+    // In-place dst == src with carry_cr expands by 1 byte unless src[0] == '\n'.
     if (dst == src && carry_cr && src[0] != '\n') {
         std::memmove(dst + 1, src, len);
         src = dst + 1;

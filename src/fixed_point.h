@@ -59,10 +59,7 @@ static_assert(!ComputeSignedDivMagic64(100000ULL).add_num, "GM64 /100000 must no
 static_assert(ComputeSignedDivMagic64(0ULL).magic == 0ULL, "GM64 /0 must return zero magic");
 static_assert(ComputeSignedDivMagic64((1ULL << 63) + 1ULL).magic == 0ULL, "GM64 >(2^63) must return zero magic");
 
-// Legacy Clausewitz CFixedPoint (1e3) bit-exact helpers:
-// Intentionally mirror native Clausewitz x64 CFixedPoint / jit_x64.cpp overflow & wrap
-// behavior using UB-free two's-complement unsigned arithmetic for lockstep bit-exactness.
-// For guaranteed mathematically saturating 1e3/1e5 arithmetic, use FixedDomain<Scale, StorageT> below.
+// Intentionally mirrors Clausewitz x64 CFixedPoint wrap semantics via unsigned math for lockstep parity.
 inline int32_t FixedAdd(int32_t a, int32_t b) noexcept {
     int32_t r = static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b));
     if (a > 0) {
@@ -184,7 +181,6 @@ constexpr void MulU64Full(uint64_t a, uint64_t b, uint64_t& out_lo, uint64_t& ou
     out_hi             = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
 }
 
-// Exact 128-by-64 unsigned division for hi < d, d >= 2 (constexpr helper).
 constexpr uint64_t Div128By64Exact(uint64_t hi, uint64_t lo, uint64_t d) noexcept {
     uint64_t rem = hi;
     uint64_t quo = 0ULL;
@@ -200,8 +196,6 @@ constexpr uint64_t Div128By64Exact(uint64_t hi, uint64_t lo, uint64_t d) noexcep
     return quo;
 }
 
-// Precomputed Moller-Granlund 2-by-1 normalized reciprocal for exact 128-by-64
-// unsigned division by compile-time constant d >= 2 using only _umul128 (zero _udiv128).
 struct UnsignedDiv2By1Magic {
     uint64_t d_norm  = 0ULL;
     uint64_t v_recip = 0ULL;
@@ -219,7 +213,6 @@ constexpr UnsignedDiv2By1Magic ComputeUnsignedDiv2By1Magic(uint64_t d) noexcept 
     return out;
 }
 
-// Exact floor((a * b) / d) with saturation to UINT64_MAX on overflow (hi >= d or d == 0).
 constexpr uint64_t MulDivU64Sat(uint64_t a, uint64_t b, uint64_t d) noexcept {
     if (d == 0ULL) return (std::numeric_limits<uint64_t>::max)();
 #if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
@@ -241,9 +234,6 @@ constexpr uint64_t MulDivU64Sat(uint64_t a, uint64_t b, uint64_t d) noexcept {
     return Div128By64Exact(hi, lo, d);
 }
 
-// Compile-time constant-divisor exact floor((a * b) / kDiv) with saturation to UINT64_MAX.
-// Eliminates hardware _udiv128 on all non-overflowing paths via Granlund-Montgomery /
-// Moller-Granlund 2-by-1 normalized reciprocal reduction, 100% bit-exact with MulDivU64Sat.
 template <uint64_t kDiv>
 constexpr uint64_t MulDivU64Const(uint64_t a, uint64_t b) noexcept {
     if constexpr (kDiv == 0ULL) {
@@ -291,10 +281,8 @@ constexpr uint64_t MulDivU64Const(uint64_t a, uint64_t b) noexcept {
     }
 }
 
-} // namespace detail
+}
 
-// Generic saturating fixed-point domain for Clausewitz/Jomini scales (e.g. 1e3 / 1e5).
-// All arithmetic is signed-overflow-UB-free and clamps to [StorageT::min, StorageT::max].
 template <int64_t kScale, typename StorageT = int64_t>
 struct FixedDomain {
     static_assert(kScale > 0LL, "FixedDomain kScale must be positive");

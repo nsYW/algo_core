@@ -7,7 +7,6 @@
 
 namespace eng::algo {
 
-// O(1) generation-stamped flat array for TLS memoization & witness deduplication.
 template <typename T>
 class FlatGenMemo {
 public:
@@ -53,7 +52,6 @@ public:
         return true;
     }
 
-    // Marks `id` in current generation; returns true if this is the first mark in current gen.
     [[nodiscard]] bool MarkOnce(uint32_t id) noexcept {
         if (gen_ == 0u || id >= stamps_.size()) return false;
         if (stamps_[id] == gen_) return false;
@@ -71,4 +69,4 @@ private:
     uint32_t              gen_ = 0u;
 };
 
-} // namespace eng::algo
+}

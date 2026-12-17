@@ -36,8 +36,6 @@ public:
                                   : (static_cast<double>(SizeBytes()) * 8.0 / static_cast<double>(key_count_));
     }
 
-    // Builds the 3-wise Binary Fuse filter over `keys[0..count-1]`.
-    // Duplicates in input are automatically deduplicated deterministically.
     bool Build(const uint64_t* keys, size_t count) {
         Clear();
         if (count == 0u) return true;
@@ -65,7 +63,6 @@ public:
         uint64_t cur_seed = 0x726B2B9D438B9D4DULL;
 
         for (uint32_t round = 0u; round < 64u; ++round) {
-            // If 12 seeds fail at current capacity, grow by one segment for guaranteed termination.
             if (round > 0u && (round % 12u) == 0u) {
                 ++seg_cnt;
                 cap = seg_cnt * seg_len;
@@ -185,7 +182,6 @@ public:
         return Build(keys.empty() ? nullptr : keys.data(), keys.size());
     }
 
-    // Exact 3 branchless XOR probes. 0% false negatives for all keys inserted at Build().
     [[nodiscard]] inline bool Contains(uint64_t key) const noexcept {
         if (fingerprints_.empty()) return false;
         const uint64_t h  = Mix64(key + seed_);
@@ -221,7 +217,6 @@ private:
         h2 = (h0 + (seg_len << 1)) ^ static_cast<uint32_t>(h & seg_msk);
     }
 
-    // Pure integer thresholds for 3.33^(k - 2.25), seg_len = 2^k (k in 2..18).
     [[nodiscard]] static uint32_t CalculateSegmentLength(size_t n) noexcept {
         static constexpr size_t kThresh[] = {
             4u,
@@ -281,10 +276,10 @@ using BinaryFuse16 = BinaryFuseFilter<uint16_t>;
 static_assert(alignof(BinaryFuse8) <= 8u);
 static_assert(alignof(BinaryFuse16) <= 8u);
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::BinaryFuseFilter;
 using ::algo_core::BinaryFuse8;
 using ::algo_core::BinaryFuse16;
-} // namespace eng::algo
+}

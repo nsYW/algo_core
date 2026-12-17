@@ -70,8 +70,6 @@ public:
         return true;
     }
 
-    // Inserts (k0, k1) -> val only if not already present (preserves first-match index semantics).
-    // Returns false if uninitialized or completely full.
     bool InsertFirst(uint64_t k0, uint64_t k1, int32_t val) noexcept {
         if (slots_.empty() || gen_ == 0u) return false;
         uint32_t idx = Hash(k0, k1) & mask_;
@@ -243,7 +241,6 @@ inline bool HasCommonPair16StackHash(const uint8_t* small_arr,
     return false;
 }
 
-// Branchless lower_bound on sorted 12-byte {int32_t primary, uint32_t tag, int32_t payload} records.
 template <typename TagMapper>
 [[nodiscard]] inline bool ContainsSortedComposite12Branchless(const void* base,
                                                               size_t count,
@@ -280,4 +277,4 @@ template <typename TagMapper>
     return map_tag(t) == target_mapped_tag;
 }
 
-} // namespace eng::algo
+}

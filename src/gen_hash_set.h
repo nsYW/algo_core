@@ -58,7 +58,6 @@ struct GenHashSet {
         return false;
     }
 
-    // Returns true if k was newly inserted, false if already present or table is full.
     __forceinline bool Insert(const Key& k) noexcept {
         const uint32_t h = Hasher{}(k) & kMask;
         for (uint32_t probe = 0u; probe < CapPow2; ++probe) {
@@ -80,9 +79,9 @@ struct GenHashSet {
     [[nodiscard]] static constexpr uint32_t Capacity() noexcept { return CapPow2; }
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::SplitMixKeyHash;
 using ::algo_core::GenHashSet;
-} // namespace eng::algo
+}

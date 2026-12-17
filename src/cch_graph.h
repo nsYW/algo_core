@@ -22,7 +22,6 @@ struct CchEdgeDelta {
     int64_t new_weight    = 0LL;
 };
 
-// Reusable O(visited) scratch workspace for zero-priority-queue elimination-tree queries.
 struct CchQueryScratch {
     static constexpr int64_t kInf = (1LL << 60);
 
@@ -54,24 +53,23 @@ struct CchQueryScratch {
     }
 };
 
-// Metric-independent CCH topology built from an undirected graph.
 struct CchHierarchy {
     static constexpr int64_t kInf = (1LL << 60);
 
     int32_t              num_nodes      = 0;
     size_t               num_orig_edges = 0u;
-    std::vector<int32_t> rank;            // rank[orig_u] in [0, num_nodes)
-    std::vector<int32_t> order;           // order[r] = orig_u
-    std::vector<int32_t> parent;          // Elimination tree parent[r], or -1 at root
-    std::vector<int32_t> up_head;         // [num_nodes + 1]
-    std::vector<int32_t> up_src;          // [num_up_edges]: lower-rank endpoint of edge e
-    std::vector<int32_t> up_target;       // [num_up_edges]: higher-rank endpoint (sorted ascending per node)
-    std::vector<int32_t> down_head;       // [num_nodes + 1]
-    std::vector<int32_t> down_src;        // [num_up_edges]: lower-rank neighbor (sorted ascending per node)
-    std::vector<int32_t> down_up_edge;    // [num_up_edges]: matching index into up_target/up_weight
-    std::vector<int32_t> orig_to_up_edge; // [num_orig_edges]: CCH up-edge index, or -1 if ignored
-    std::vector<int32_t> up_orig_head;    // [num_up_edges + 1]
-    std::vector<size_t>  up_orig_edges;   // CSR of original edge indices mapping to each CCH up-edge
+    std::vector<int32_t> rank;
+    std::vector<int32_t> order;
+    std::vector<int32_t> parent;
+    std::vector<int32_t> up_head;
+    std::vector<int32_t> up_src;
+    std::vector<int32_t> up_target;
+    std::vector<int32_t> down_head;
+    std::vector<int32_t> down_src;
+    std::vector<int32_t> down_up_edge;
+    std::vector<int32_t> orig_to_up_edge;
+    std::vector<int32_t> up_orig_head;
+    std::vector<size_t>  up_orig_edges;
 
     void Clear() noexcept {
         num_nodes      = 0;
@@ -199,7 +197,6 @@ struct CchHierarchy {
                 const int32_t x = top.val;
                 if (active[static_cast<size_t>(x)] == 0u) continue;
 
-                // Lazy compaction: verify true active degree before contracting.
                 auto& nx = cur_adj[static_cast<size_t>(x)];
                 size_t write = 0u;
                 for (size_t i = 0u; i < nx.size(); ++i) {
@@ -220,7 +217,6 @@ struct CchHierarchy {
 
                 contract_vertex(x, cur_rank++);
 
-                // Push updated degrees for neighbors affected by x's elimination.
                 for (int32_t a : up_orig_nbrs[static_cast<size_t>(x)]) {
                     const uint64_t a_deg = static_cast<uint64_t>(cur_adj[static_cast<size_t>(a)].size());
                     const uint64_t akey  = (a_deg << 32) | static_cast<uint64_t>(static_cast<uint32_t>(a));
@@ -350,8 +346,6 @@ struct CchHierarchy {
     }
 };
 
-// Metric overlay bound to a CchHierarchy supporting fast full Customize(),
-// exact incremental CustomizeEdgeDelta(), and zero-PQ elimination-tree Query().
 class CchMetric {
 public:
     static constexpr int64_t kInf = CchHierarchy::kInf;
@@ -382,8 +376,6 @@ public:
         return perf_valid_ ? pruned_up_target_.size() : (hier_ ? hier_->up_target.size() : 0u);
     }
 
-    // Bottom-up basic CCH customization with lower-triangle relaxation.
-    // All edge weights must be non-negative; values >= kInf represent blocked edges.
     bool Customize(const int64_t* edge_weights, size_t count) {
         customized_ = false;
         perf_valid_ = false;
@@ -411,8 +403,6 @@ public:
         }
         up_weight_ = base_weight_;
 
-        // Bottom-up lower-triangle relaxation: for every lower triangle (x, y, z) with x < y < z,
-        // w(y, z) = min(w(y, z), w(x, y) + w(x, z)).
         const int32_t n = hier_->num_nodes;
         std::vector<int32_t> edge_from_x(static_cast<size_t>(n), -1);
         const int32_t* const up_head   = hier_->up_head.data();
@@ -460,9 +450,6 @@ public:
         return Customize(edge_weights.empty() ? nullptr : edge_weights.data(), edge_weights.size());
     }
 
-    // Exact incremental customization after changing one original undirected edge weight.
-    // Handles both weight decreases and weight increases in topological order of affected upper triangles,
-    // remaining 100% bit-identical to full Customize().
     bool CustomizeEdgeDelta(size_t orig_edge_idx, int64_t new_weight) {
         if (!IsCustomized() || orig_edge_idx >= hier_->num_orig_edges || new_weight < 0LL) {
             return false;
@@ -473,9 +460,8 @@ public:
         perf_valid_ = false;
 
         const int32_t e0 = hier_->orig_to_up_edge[orig_edge_idx];
-        if (e0 < 0) return true; // Self-loop or ignored edge
+        if (e0 < 0) return true;
 
-        // Recompute base weight for CCH arc e0 (handles parallel original edges).
         const int32_t ob = hier_->up_orig_head[static_cast<size_t>(e0)];
         const int32_t oe = hier_->up_orig_head[static_cast<size_t>(e0) + 1u];
         int64_t new_base = kInf;
@@ -486,13 +472,10 @@ public:
         const int64_t old_base = base_weight_[static_cast<size_t>(e0)];
         base_weight_[static_cast<size_t>(e0)] = new_base;
 
-        // Fast exit: if base increased but current customized weight was strictly smaller
-        // than old_base (dominated by a lower triangle), nothing can change.
         if (new_base >= old_base && up_weight_[static_cast<size_t>(e0)] < old_base) {
             return true;
         }
 
-        // Propagate affected edges in strict topological order of (low_rank, high_rank).
         eng::algo::FlatDaryHeap<uint64_t, int32_t, 4> dirty(64u);
         auto push_edge = [&](int32_t e_idx) {
             const uint64_t lo = static_cast<uint64_t>(static_cast<uint32_t>(hier_->up_src[static_cast<size_t>(e_idx)]));
@@ -527,7 +510,6 @@ public:
             const int32_t y = hier_->up_src[static_cast<size_t>(e)];
             const int32_t z = up_target[e];
 
-            // Recompute exact weight of (y, z) from base_weight[e] and all lower triangles (x, y, z).
             int64_t best = base_weight_[static_cast<size_t>(e)];
             int32_t dy = down_head[y];
             const int32_t dy_end = down_head[y + 1];
@@ -555,7 +537,6 @@ public:
             if (best == up_w[e]) continue;
             up_w[e] = best;
 
-            // (a) Upper triangles (y, z, c) with c > z: relax top edge (z, c).
             int32_t iy = e + 1;
             const int32_t iy_end = up_head[y + 1];
             int32_t iz = up_head[z];
@@ -574,7 +555,6 @@ public:
                 }
             }
 
-            // (b) Upper triangles (y, w, z) with y < w < z: relax top edge (w, z).
             int32_t wy = up_head[y];
             int32_t wz = down_head[z];
             const int32_t wz_end = down_head[z + 1];
@@ -595,8 +575,6 @@ public:
         return true;
     }
 
-    // Top-down Perfect Witness Customization; preserves parent[] topology.
-    // Strict < pruning prevents zero-weight cycles unless strictly_positive_weights is true.
     bool CustomizePerfect(bool strictly_positive_weights = false) {
         if (!IsCustomized()) return false;
 
@@ -626,8 +604,6 @@ public:
                 edge_from_x[static_cast<size_t>(up_target[e_xz])] = e_xz;
             }
 
-            // Every triangle (x, y, z) with x < y < z has (y, z) in N+(y) with y > x
-            // so perf_w[e_yz] is already finalized. Reads of up_w[xb..xe) are frozen.
             for (int32_t e_xy = xb; e_xy < xe; ++e_xy) {
                 const int32_t y    = up_target[e_xy];
                 const int64_t w_xy = up_w[e_xy];
@@ -641,7 +617,6 @@ public:
                     const int64_t w_yz = perf_w[e_yz];
                     if (w_yz >= kInf) continue;
 
-                    // Upper triangle witness for (x, y) via (x, z) + (y, z).
                     const int64_t w_xz = up_w[e_xz];
                     if (w_xz < kInf) {
                         const int64_t cand_xy = w_xz + w_yz;
@@ -655,7 +630,6 @@ public:
                         }
                     }
 
-                    // Intermediate triangle witness for (x, z) via (x, y) + (y, z).
                     if (w_xy < kInf) {
                         const int64_t cand_xz = w_xy + w_yz;
                         if (cand_xz < perf_w[e_xz]) {
@@ -681,8 +655,6 @@ public:
         return true;
     }
 
-    // 2-phase incremental batch delta customization (bottom-up min-heap + top-down max-heap)
-    // with 5% dirty-edge / 2% batch-size stop-loss fallback to full linear customization.
     bool CustomizeBatchDelta(const CchEdgeDelta* deltas, size_t count) {
         if (!IsCustomized()) return false;
         if (count == 0u) return true;
@@ -716,7 +688,6 @@ public:
         touched_up_edges.erase(std::unique(touched_up_edges.begin(), touched_up_edges.end()),
                                touched_up_edges.end());
 
-        // Stop-loss: large batch (> 2% of original edges) goes straight to linear full pass.
         if (num_orig >= 100u && count * 50u > num_orig) {
             if (!RunFullBasicFromCurrentOrigWeights()) return false;
             if (was_perf) {
@@ -728,7 +699,6 @@ public:
         const size_t num_up     = hier_->up_target.size();
         const size_t stop_limit = (num_up / 20u > 64u) ? (num_up / 20u) : 64u;
 
-        // Bottom-up min-heap on (lo_rank, hi_rank).
         eng::algo::FlatDaryHeap<uint64_t, int32_t, 4> dirty_up(touched_up_edges.size() * 2u + 32u);
         auto push_up = [&](int32_t e_idx) {
             const uint64_t lo = static_cast<uint64_t>(static_cast<uint32_t>(hier_->up_src[static_cast<size_t>(e_idx)]));
@@ -817,7 +787,6 @@ public:
             up_w[e] = best;
             changed_basic.push_back(e);
 
-            // (a) Upper triangles (y, z, c) with c > z: relax top edge (z, c).
             int32_t       iy     = e + 1;
             const int32_t iy_end = up_head[y + 1];
             int32_t       iz     = up_head[z];
@@ -836,7 +805,6 @@ public:
                 }
             }
 
-            // (b) Upper triangles (y, w, z) with y < w < z: relax top edge (w, z).
             int32_t       wy     = up_head[y];
             int32_t       wz     = down_head[z];
             const int32_t wz_end = down_head[z + 1];
@@ -859,7 +827,6 @@ public:
             return true;
         }
 
-        // Top-down max-heap on (lo_rank, hi_rank) for Perfect Witness update.
         eng::algo::FlatDaryHeap<uint64_t, int32_t, 4> dirty_down(changed_basic.size() * 4u + 64u);
         auto push_down = [&](int32_t e_idx) {
             const uint64_t lo = static_cast<uint64_t>(static_cast<uint32_t>(up_src[e_idx]));
@@ -867,7 +834,6 @@ public:
             dirty_down.Push(~((lo << 32) | hi), e_idx);
         };
 
-        // Every basic weight change on (a, b) affects all outgoing edges (a, y) from a.
         std::vector<int32_t> seed_nodes;
         seed_nodes.reserve(changed_basic.size());
         for (int32_t e : changed_basic) {
@@ -914,7 +880,6 @@ public:
             int64_t       new_p   = w_xy;
             uint8_t       new_prn = (w_xy >= kInf) ? 1u : 0u;
 
-            // (1) Intermediate triangles (x, w, y) with x < w < y: merge N+(x)[< y] and N-(y).
             int32_t       ix     = up_head[x];
             int32_t       dy     = down_head[y];
             const int32_t dy_end = down_head[y + 1];
@@ -942,7 +907,6 @@ public:
                 }
             }
 
-            // (2) Upper triangles (x, y, z) with x < y < z: merge N+(x)[> y] and N+(y).
             int32_t       ix2    = e + 1;
             const int32_t ix_end = up_head[x + 1];
             int32_t       iy     = up_head[y];
@@ -979,7 +943,6 @@ public:
                 perf_w[e] = new_p;
                 need_csr  = true;
 
-                // Propagate downward to all common lower neighbors v in N-(x) intersect N-(y).
                 int32_t       dx     = down_head[x];
                 const int32_t dx_end = down_head[x + 1];
                 int32_t       dy2    = down_head[y];
@@ -1011,8 +974,6 @@ public:
         return CustomizeBatchDelta(deltas.empty() ? nullptr : deltas.data(), deltas.size());
     }
 
-    // Zero-priority-queue elimination-tree shortest-path distance query between original nodes u and v.
-    // Returns kInf if unreachable or invalid.
     [[nodiscard]] int64_t Query(int32_t orig_u, int32_t orig_v, CchQueryScratch& scratch) const noexcept {
         if (!IsCustomized()) return kInf;
         const int32_t n = hier_->num_nodes;
@@ -1030,7 +991,6 @@ public:
         int64_t* const df              = scratch.dist_f.data();
         int64_t* const db              = scratch.dist_b.data();
 
-        // Forward upward elimination-tree walk from s.
         df[s] = 0LL;
         scratch.visited_f.push_back(s);
         for (int32_t u = s; u != -1; u = parent[u]) {
@@ -1050,7 +1010,6 @@ public:
             }
         }
 
-        // Backward upward elimination-tree walk from t with exact incumbent pruning.
         int64_t best = kInf;
         db[t] = 0LL;
         scratch.visited_b.push_back(t);
@@ -1180,14 +1139,12 @@ private:
     std::vector<int64_t> pruned_up_weight_;
 };
 
-// 8-lane packed int32_t weight vector (4-byte aligned, zero alignas(16+) on stack).
 struct CchEdgeWeights8 {
     int32_t w[8]{};
 };
 static_assert(sizeof(CchEdgeWeights8) == 32u);
 static_assert(alignof(CchEdgeWeights8) <= 8u);
 
-// Reusable scratch workspace for 8-lane simultaneous CCH queries (8-byte stack safe).
 struct CchMultiQueryScratch8 {
     static constexpr int32_t kInf32 = 0x3FFFFFFF;
 
@@ -1232,9 +1189,7 @@ struct CchMultiQueryScratch8 {
     }
 };
 
-// 8-lane simultaneous CCH metric using baseline SSE2 4-wide signed min.
-// kInf32 = 0x3FFFFFFF guarantees kInf32 + kInf32 = 0x7FFFFFFE <= INT32_MAX,
-// making min(cur, w1 + w2) completely branchless and overflow-free.
+// kInf32 = 0x3FFFFFFF guarantees kInf32 + kInf32 <= INT32_MAX (overflow-free branchless min).
 class CchMultiMetric8 {
 public:
     static constexpr int32_t kInf32 = 0x3FFFFFFF;
@@ -1256,13 +1211,11 @@ public:
     [[nodiscard]] const std::vector<CchEdgeWeights8>& UpWeights() const noexcept { return up_weights_; }
     [[nodiscard]] const std::vector<CchEdgeWeights8>& PerfWeights() const noexcept { return perf_weights_; }
 
-    // Baseline SSE2 4-wide signed 32-bit min (pure SSE2 cmp+and+andnot+or).
     [[nodiscard]] static inline __m128i Sse2MinEpi32(__m128i a, __m128i b) noexcept {
         const __m128i mask = _mm_cmplt_epi32(a, b);
         return _mm_or_si128(_mm_and_si128(mask, a), _mm_andnot_si128(mask, b));
     }
 
-    // Branchless, overflow-free 8-lane relaxation: dst[k] = min(dst[k], a[k] + b[k]).
     static inline void Relax8(int32_t* dst, const int32_t* a, const int32_t* b) noexcept {
         const __m128i a0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a));
         const __m128i b0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b));
@@ -1277,8 +1230,6 @@ public:
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + 4), m1);
     }
 
-    // Customize all 8 lanes from 8 parallel original-edge weight arrays.
-    // All weights must be >= 0; values >= kInf32 are clamped to kInf32.
     bool Customize(const std::array<const int32_t*, 8>& lane_weights, size_t count) {
         customized_ = false;
         perf_valid_ = false;
@@ -1367,7 +1318,6 @@ public:
         return true;
     }
 
-    // Exact 8-lane top-down Perfect Witness Customization using baseline SSE2.
     bool CustomizePerfect() {
         if (!IsCustomized()) return false;
         perf_weights_ = up_weights_;
@@ -1409,7 +1359,6 @@ public:
         return true;
     }
 
-    // Simultaneous 8-lane elimination-tree shortest-path query.
     void QueryAll8(int32_t orig_u, int32_t orig_v, int32_t out_dist[8], CchMultiQueryScratch8& scratch) const noexcept {
         if (!out_dist) return;
         for (int k = 0; k < 8; ++k) out_dist[k] = kInf32;
@@ -1481,7 +1430,7 @@ private:
     std::vector<CchEdgeWeights8> perf_weights_;
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::CchUndirectedEdge;
@@ -1492,4 +1441,4 @@ using ::algo_core::CchMetric;
 using ::algo_core::CchEdgeWeights8;
 using ::algo_core::CchMultiQueryScratch8;
 using ::algo_core::CchMultiMetric8;
-} // namespace eng::algo
+}

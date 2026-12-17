@@ -183,8 +183,6 @@ public:
         return uid < epochs_.size() && epochs_[uid] == cur_epoch_ && pos_[uid] != kNotInHeap;
     }
 
-    // Push new id or decrease its key in-place if already in heap.
-    // Returns true if inserted or strictly decreased.
     bool PushOrDecrease(IdT id, KeyT key) {
         const size_t uid = static_cast<size_t>(id);
         if (uid >= epochs_.size()) {
@@ -264,4 +262,4 @@ private:
     uint32_t              cur_epoch_ = 1u;
 };
 
-} // namespace eng::algo
+}

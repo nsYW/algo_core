@@ -37,9 +37,8 @@ inline uint32_t BitWidth32(uint32_t x) noexcept {
 
 using ::eng::algo::bits::Ctz64;
 
-} // namespace radix_heap_detail
+}
 
-// Monotone 33-bucket priority queue; precondition: pushed keys satisfy key >= LastPopped().
 template <typename ValT>
 class alignas(8) RadixHeap32 {
 public:
@@ -93,7 +92,6 @@ public:
             }
             last_popped_ = new_last;
 
-            // Rain-Down: every element in bucket b moves strictly to a bucket < b
             for (auto& e : src) {
                 const uint32_t dst = BucketIndex(e.key, last_popped_);
                 buckets_[dst].push_back(std::move(e));
@@ -125,7 +123,6 @@ private:
     std::array<std::vector<Entry>, 33u> buckets_{};
 };
 
-// Zero-copy 16-way tournament loser tree with deterministic ascending stream-ID tie-break.
 template <typename KeyT, typename ValT>
 class alignas(8) LoserTree16 {
 public:
@@ -234,7 +231,6 @@ public:
         return emitted;
     }
 
-    // Commit-Horizon streaming drain: emits all entries with key < horizon_key.
     template <typename EmitFn>
     size_t DrainBelowHorizon(const KeyT& horizon_key, EmitFn&& emit_fn) {
         size_t emitted = 0u;
@@ -260,8 +256,6 @@ private:
         return (active_mask_ & static_cast<uint16_t>(1u << s)) != 0u;
     }
 
-    // Strict deterministic total order: active before exhausted, smaller key first,
-    // ties broken by ascending stream index.
     [[nodiscard]] bool IsBetter(uint32_t a, uint32_t b) const noexcept {
         const bool ha = HasMore(a);
         const bool hb = HasMore(b);
@@ -286,11 +280,11 @@ private:
         loser_idx_[0] = winner;
     }
 
-    uint32_t   loser_idx_[kMaxStreams]{}; // 64 B compact tournament array
+    uint32_t   loser_idx_[kMaxStreams]{};
     StreamView streams_[kMaxStreams]{};
     size_t     total_remaining_ = 0u;
     uint16_t   active_mask_     = 0u;
     uint16_t   pad_[3]{};
 };
 
-} // namespace eng::algo
+}

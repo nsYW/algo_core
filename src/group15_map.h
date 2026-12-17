@@ -27,7 +27,6 @@ struct Group15DefaultHash {
         } else {
             h = static_cast<uint64_t>(std::hash<K>{}(key));
         }
-        // Finalize with SplitMix64 avalanche so poor std::hash implementations do not cluster.
         h ^= h >> 30;
         h *= 0xBF58476D1CE4E5B9ULL;
         h ^= h >> 27;
@@ -56,7 +55,7 @@ namespace detail {
 #endif
 }
 
-} // namespace detail
+}
 
 template <typename K,
           typename V,
@@ -251,8 +250,6 @@ public:
         return Find(key) != nullptr;
     }
 
-    // Inserts (key, val) if absent, or overwrites existing value.
-    // Returns true if a new element was inserted, false if an existing element was updated.
     template <typename ValueArg>
     bool InsertOrAssign(const K& key, ValueArg&& val) {
         if (size_ >= max_load_) {
@@ -309,7 +306,6 @@ public:
             return true;
         }
 
-        // Otherwise continue probing from current group `g`, marking overflow bloom bit on each full group.
         for (;;) {
             meta_[g].bytes[15] |= ofw_bit;
             g = (g + step) & group_mask_;
@@ -326,7 +322,6 @@ public:
         }
     }
 
-    // Zero-tombstone erase: clears tag byte to 0x00 without touching overflow bloom byte.
     bool Erase(const K& key) noexcept {
         if (size_ == 0u) return false;
         const uint64_t h       = static_cast<uint64_t>(hasher_(key));
@@ -373,7 +368,7 @@ public:
 
 private:
     struct GroupMeta {
-        uint8_t bytes[16]{}; // [0..14] = slot tags (0 = empty), [15] = 8-bit overflow bloom byte
+        uint8_t bytes[16]{};
     };
 
     struct SlotStorage {
@@ -451,9 +446,9 @@ private:
 
 static_assert(alignof(Group15FlatMap<uint64_t, uint64_t>) <= 8u);
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::Group15DefaultHash;
 using ::algo_core::Group15FlatMap;
-} // namespace eng::algo
+}

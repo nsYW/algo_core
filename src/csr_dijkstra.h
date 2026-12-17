@@ -19,8 +19,8 @@ struct CsrEdge64 {
 };
 
 struct CsrGraph {
-    const uint32_t*  offsets   = nullptr; // length num_nodes + 1
-    const CsrEdge64* edges     = nullptr; // length num_edges
+    const uint32_t*  offsets   = nullptr;
+    const CsrEdge64* edges     = nullptr;
     uint32_t         num_nodes = 0u;
     uint32_t         num_edges = 0u;
 
@@ -164,8 +164,6 @@ struct CsrDijkstraScratch {
     }
 };
 
-// Single-source Dijkstra with lexicographic (dist, hops) ordering; returns false on negative edge weights.
-// When target_mask != nullptr, stops early after settling target_count masked nodes.
 inline bool RunCsrDijkstraFrom(const CsrGraph& g,
                                uint32_t src,
                                const uint8_t* target_mask,
@@ -245,7 +243,7 @@ inline bool RunCsrDijkstraFrom(const CsrGraph& g,
     return true;
 }
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::CsrEdge64;
@@ -253,4 +251,4 @@ using ::algo_core::CsrGraph;
 using ::algo_core::CsrGraphData;
 using ::algo_core::CsrDijkstraScratch;
 using ::algo_core::RunCsrDijkstraFrom;
-} // namespace eng::algo
+}

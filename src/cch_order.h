@@ -21,8 +21,6 @@ static_assert(alignof(CchCoord2D) <= 8u);
 
 namespace detail {
 
-// Unit-capacity vertex-split Dinic (v_in=2v, v_out=2v+1, SRC=2k, SNK=2k+1).
-// Internal arcs have cap=1 (or kInfCap when locked); external arcs have cap=kInfCap for 1-to-1 vertex cuts.
 class VertexSplitDinic {
 public:
     struct Arc {
@@ -38,7 +36,7 @@ public:
     int32_t total_flow = 0;
 
     std::vector<std::vector<Arc>> adj;
-    std::vector<int32_t>          internal_arc_idx; // index in adj[2*v] of (v_in -> v_out)
+    std::vector<int32_t>          internal_arc_idx;
     std::vector<int32_t>          level;
     std::vector<size_t>           iter;
     std::vector<int32_t>          bfs_q;
@@ -143,7 +141,6 @@ public:
         return 0;
     }
 
-    // Saturates max-flow up to flow_limit. Returns true if saturated below flow_limit.
     bool PushToSaturation(int32_t flow_limit) {
         while (total_flow < flow_limit && BfsReachSource()) {
             std::fill(iter.begin(), iter.end(), 0u);
@@ -154,11 +151,9 @@ public:
             }
         }
         if (total_flow >= flow_limit) return false;
-        // Final level[] from last BfsReachSource() already holds residual reachability from src.
         return true;
     }
 
-    // Computes backward reachability from snk in the residual graph into rev_vis[].
     void BfsReachSink() {
         std::fill(rev_vis.begin(), rev_vis.end(), static_cast<uint8_t>(0u));
         bfs_q.clear();
@@ -167,7 +162,6 @@ public:
         for (size_t qi = 0u; qi < bfs_q.size(); ++qi) {
             const int32_t u = bfs_q[qi];
             for (const Arc& e : adj[static_cast<size_t>(u)]) {
-                // Reverse arc from e.to -> u has residual capacity iff adj[e.to][e.rev].cap > 0.
                 if (rev_vis[static_cast<size_t>(e.to)] == 0u &&
                     adj[static_cast<size_t>(e.to)][static_cast<size_t>(e.rev)].cap > 0) {
                     rev_vis[static_cast<size_t>(e.to)] = 1u;
@@ -178,7 +172,6 @@ public:
     }
 };
 
-// Deterministic Minimum-Degree ordering on a local subgraph, emitting original vertex IDs.
 inline void EmitMinimumDegreeSubgraph(const std::vector<int32_t>& sub_nodes,
                                       const std::vector<std::vector<int32_t>>& local_adj,
                                       std::vector<int32_t>& out_order) {
@@ -341,7 +334,6 @@ inline void BuildLocalAdj(const std::vector<int32_t>& sub_nodes,
     }
 }
 
-// BFS distances from `start` on a connected local graph; returns farthest vertex (tie-break lowest ID).
 inline int32_t LocalBfsDist(int32_t start,
                             const std::vector<std::vector<int32_t>>& local_adj,
                             std::vector<int32_t>& dist) {
@@ -370,8 +362,6 @@ inline int32_t LocalBfsDist(int32_t start,
     return farthest;
 }
 
-// Finds a balanced vertex separator using deterministic FlowCutter (unit-capacity Dinic + piercing).
-// Returns true if a non-trivial separator `out_sep` (local indices) is found.
 inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& local_adj,
                                     uint32_t num_pairs,
                                     int32_t imbal_pm,
@@ -380,8 +370,6 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
     const int32_t k = static_cast<int32_t>(local_adj.size());
     if (k <= 4) return false;
 
-    // Max allowed side size: floor(k * (500 + imbal_pm / 2) / 1000).
-    // For imbalance = 0.33 (imbal_pm = 330), max_side = floor(0.665 * k).
     int32_t max_side = static_cast<int32_t>((static_cast<int64_t>(k) * (500 + imbal_pm / 2)) / 1000);
     if (max_side < (k + 1) / 2) max_side = (k + 1) / 2;
     if (max_side >= k - 1) max_side = k - 2;
@@ -390,7 +378,6 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
 
     const uint32_t pairs = (num_pairs == 0u) ? 1u : ((num_pairs > 32u) ? 32u : num_pairs);
 
-    // Deterministic pseudo-peripheral seeding via well-spaced seeds + 2-sweep BFS.
     std::vector<std::pair<int32_t, int32_t>> st_pairs;
     st_pairs.reserve(pairs);
     std::vector<int32_t> dist_s;
@@ -420,7 +407,6 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
     int32_t              best_max_side  = k + 1;
     std::vector<int32_t> best_sep;
 
-    // Fallback best unbalanced cut (minimizes |C| * k / min(|A|, |B|)).
     bool                 have_fallback  = false;
     int64_t              best_fb_score  = std::numeric_limits<int64_t>::max();
     std::vector<int32_t> fallback_sep;
@@ -476,10 +462,9 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
         for (int32_t step = 0; step < max_steps; ++step) {
             const int32_t flow_cap = have_balanced ? best_cut_size : (k - 1);
             if (!dinic.PushToSaturation(flow_cap)) {
-                break; // Flow already >= best known balanced cut size.
+                break;
             }
 
-            // Source-side min-cut (A, C, B) directly from dinic.level[].
             side_a.clear();
             cut_c.clear();
             int32_t sz_b = 0;
@@ -497,7 +482,6 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
             const int32_t sz_a = static_cast<int32_t>(side_a.size());
             record_cut(sz_a, sz_b, cut_c);
 
-            // Sink-side min-cut (A', C', B') from backward residual BFS.
             dinic.BfsReachSink();
             side_bp.clear();
             cut_cp.clear();
@@ -516,12 +500,10 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
             const int32_t sz_bp = static_cast<int32_t>(side_bp.size());
             record_cut(sz_ap, sz_bp, cut_cp);
 
-            // If both sides already satisfy balance, no further piercing needed for this pair.
             if ((sz_a <= max_side && sz_b <= max_side) || (sz_ap <= max_side && sz_bp <= max_side)) {
                 break;
             }
 
-            // Grow the smaller side: absorb its interior and pierce its cut frontier.
             const bool grow_src = (sz_a <= sz_bp);
             auto try_pierce = [&](bool on_source) -> bool {
                 const auto& interior = on_source ? side_a : side_bp;
@@ -546,8 +528,6 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
                 }
                 if (candidates.empty()) return false;
 
-                // Sort candidates: prefer non-augmenting (outside opposite reach), farthest from opposite terminal,
-                // closest to own terminal, lowest local ID.
                 std::sort(candidates.begin(), candidates.end(), [&](int32_t a, int32_t b) {
                     const int32_t da = opp_dist[static_cast<size_t>(a)] - own_dist[static_cast<size_t>(a)];
                     const int32_t db = opp_dist[static_cast<size_t>(b)] - own_dist[static_cast<size_t>(b)];
@@ -558,7 +538,6 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
                     return a < b;
                 });
 
-                // Adaptive step size: pierce 1 vertex near balance, small batch when far from balance.
                 int32_t pierce_cnt = 1;
                 if (k > 256 && cur_sz * 2 < min_side) {
                     const int32_t gap = min_side - cur_sz;
@@ -594,7 +573,6 @@ inline bool FindFlowCutterSeparator(const std::vector<std::vector<int32_t>>& loc
     return false;
 }
 
-// Finds a balanced vertex separator using 4-axis (x, y, x+y, x-y) InertialFlow Dinic.
 inline bool FindInertialFlowSeparator(const std::vector<int32_t>& sub_nodes,
                                       const std::vector<std::vector<int32_t>>& local_adj,
                                       const CchCoord2D* coords,
@@ -640,7 +618,6 @@ inline bool FindInertialFlowSeparator(const std::vector<int32_t>& sub_nodes,
             return sub_nodes[static_cast<size_t>(a)] < sub_nodes[static_cast<size_t>(b)];
         });
 
-        // Skip degenerate axis where all projections are equal.
         if (proj[static_cast<size_t>(order.front())] == proj[static_cast<size_t>(order.back())]) {
             continue;
         }
@@ -654,7 +631,6 @@ inline bool FindInertialFlowSeparator(const std::vector<int32_t>& sub_nodes,
         int32_t locked_s = 0;
         for (int32_t i = 0; i < side_sz; ++i) {
             const int32_t u = order[static_cast<size_t>(i)];
-            // Demote source vertex if directly adjacent to a sink vertex (e.g. long sea-lane / wormhole).
             bool touches_t = false;
             for (int32_t nb : local_adj[static_cast<size_t>(u)]) {
                 if (is_t[static_cast<size_t>(nb)] != 0u) {
@@ -710,8 +686,6 @@ inline bool FindInertialFlowSeparator(const std::vector<int32_t>& sub_nodes,
     return false;
 }
 
-// Recursive nested dissection driver.
-// Emits child components first (lower contraction rank), separator vertices last (higher rank).
 inline void NestedDissectionRecurse(const std::vector<int32_t>& sub_nodes,
                                     const std::vector<std::vector<int32_t>>& global_adj,
                                     std::vector<int32_t>& global_to_local,
@@ -773,21 +747,17 @@ inline void NestedDissectionRecurse(const std::vector<int32_t>& sub_nodes,
         }
     }
 
-    // Recurse on V_s \ S first (lower contraction ranks).
     if (!rem_orig.empty()) {
         NestedDissectionRecurse(rem_orig, global_adj, global_to_local, coords, num_pairs, imbal_pm, out_order);
     }
 
-    // Emit separator S last (higher contraction ranks), ordered deterministically by induced MD.
     std::vector<std::vector<int32_t>> sep_local_adj;
     BuildLocalAdj(sep_orig, global_adj, global_to_local, sep_local_adj);
     EmitMinimumDegreeSubgraph(sep_orig, sep_local_adj, out_order);
 }
 
-} // namespace detail
+}
 
-// 100% integer deterministic FlowCutter nested dissection ordering.
-// Output `out_order[r]` is the original vertex ID contracted at rank `r` (0..n-1).
 inline bool ComputeFlowCutterOrder(int32_t n,
                                    const CchUndirectedEdge* edges,
                                    size_t m,
@@ -823,8 +793,6 @@ inline bool ComputeFlowCutterOrder(int32_t n,
     return ComputeFlowCutterOrder(n, edges.empty() ? nullptr : edges.data(), edges.size(), out_order, num_pairs, imbalance);
 }
 
-// 4-axis (x, y, x+y, x-y) integer InertialFlow nested dissection ordering.
-// Output `out_order[r]` is the original vertex ID contracted at rank `r` (0..n-1).
 inline bool ComputeInertialFlowOrder(int32_t n,
                                      const CchUndirectedEdge* edges,
                                      size_t m,
@@ -865,10 +833,10 @@ inline bool ComputeInertialFlowOrder(int32_t n,
         n, edges.empty() ? nullptr : edges.data(), edges.size(), coords.data(), out_order, imbalance);
 }
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::CchCoord2D;
 using ::algo_core::ComputeFlowCutterOrder;
 using ::algo_core::ComputeInertialFlowOrder;
-} // namespace eng::algo
+}

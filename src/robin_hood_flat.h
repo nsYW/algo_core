@@ -35,7 +35,6 @@ namespace algo {
     return h;
 }
 
-// Exact 8-byte unaligned SWAR byte equality without reading past either buffer end.
 [[nodiscard]] ALGO_CORE_FORCEINLINE bool SwarStrEq(
     const char* a, const char* b, size_t len) noexcept {
     if (len == 0u) {
@@ -60,8 +59,6 @@ namespace algo {
         if (len <= 16u) {
             return true;
         }
-        // Every iteration has off < len - 8 => off + 8 <= len - 1 < len (strictly in bounds),
-        // and upon exit off >= tail_off so [0, off) U [tail_off, len) == [0, len).
         size_t off = 8u;
         while (off < tail_off) {
             std::memcpy(&a0, a + off, 8u);
@@ -89,7 +86,6 @@ namespace algo {
     return true;
 }
 
-// Paradox {const char* ptr, uint64_t len} view (8B aligned).
 struct PdxStringView {
     const char* ptr = nullptr;
     uint64_t    len = 0u;
@@ -114,7 +110,7 @@ struct PdxStringView {
 static_assert(sizeof(PdxStringView) == 16u);
 static_assert(alignof(PdxStringView) == 8u);
 
-// MSVC x64 release std::string layout: [+0x00] inline[16]/ptr, [+0x10] size, [+0x18] cap (SSO <= 15).
+// MSVC x64 release std::string ABI: [+0x00] inline[16]/ptr, [+0x10] size, [+0x18] cap (SSO <= 15).
 [[nodiscard]] ALGO_CORE_FORCEINLINE const char* ResolvePdxSsoPtr(
     const uint8_t* sso_str, size_t& out_len) noexcept {
     if (!sso_str) {
@@ -141,8 +137,7 @@ static_assert(alignof(PdxStringView) == 8u);
     return PdxStringView{p, static_cast<uint64_t>(len)};
 }
 
-// Clausewitz Robin-Hood stride-24 Pair64 flat map probe:
-// header [+0x08] buckets, [+0x14] mask; bucket [+0x04] psl (0=empty), [+0x08] key, [+0x10] value.
+// Clausewitz Pair64 map ABI: hdr [+0x08] buckets, [+0x14] mask; slot [+0x04] psl, [+0x08] key, [+0x10] val.
 [[nodiscard]] constexpr uint64_t PackPair64(uint32_t k0, uint32_t k1) noexcept {
     return static_cast<uint64_t>(k0) | (static_cast<uint64_t>(k1) << 32);
 }
@@ -187,7 +182,7 @@ static_assert(alignof(PdxStringView) == 8u);
     return nullptr;
 }
 
-} // namespace algo
+}
 
 namespace eng::algo {
 using ::algo::Fnv1a32;
@@ -197,4 +192,4 @@ using ::algo::ResolvePdxSsoPtr;
 using ::algo::ResolvePdxSsoView;
 using ::algo::PackPair64;
 using ::algo::RobinHoodPair64Find;
-} // namespace eng::algo
+}

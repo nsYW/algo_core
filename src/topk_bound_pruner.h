@@ -52,7 +52,6 @@ public:
         return heap_[0].id;
     }
 
-    // Prunes only when cheap_score + max_remaining_bonus < tau_k strictly (smaller id wins ties).
     [[nodiscard]] __forceinline bool CanPrune(ScoreT cheap_score,
                                               ScoreT max_remaining_bonus) const noexcept {
         if (k_ == 0u) return true;
@@ -60,7 +59,6 @@ public:
         return CompareSumToThreshold(cheap_score, max_remaining_bonus, heap_[0].score) < 0;
     }
 
-    // Also prunes ties when cheap_score + max_remaining_bonus == tau_k and id >= heap_[0].id.
     [[nodiscard]] __forceinline bool CanPrune(IdT id,
                                               ScoreT cheap_score,
                                               ScoreT max_remaining_bonus) const noexcept {
@@ -72,7 +70,6 @@ public:
         return false;
     }
 
-    // Inserts an exact evaluated candidate. Returns true if it entered the top-K set.
     bool InsertExact(IdT id, ScoreT exact_score) {
         if (k_ == 0u) return false;
         if constexpr (std::is_floating_point_v<ScoreT>) {
@@ -103,7 +100,6 @@ public:
         return InsertExact(id, static_cast<ScoreT>(exact_score_fn()));
     }
 
-    // Returns top-K entries sorted deterministically: descending score, ascending id on ties.
     void ExtractSorted(std::vector<Entry>& out) const {
         out = heap_;
         std::sort(out.begin(), out.end(), [](const Entry& a, const Entry& b) noexcept {
@@ -118,18 +114,15 @@ public:
     }
 
 private:
-    // Strict weak ordering: true iff a ranks strictly higher than b in top-K.
     [[nodiscard]] static __forceinline bool IsBetter(const Entry& a, const Entry& b) noexcept {
         if (a.score != b.score) return a.score > b.score;
         return a.id < b.id;
     }
 
-    // Min-heap ordering: root is the WORST entry currently in top-K.
     [[nodiscard]] static __forceinline bool IsWorse(const Entry& a, const Entry& b) noexcept {
         return IsBetter(b, a);
     }
 
-    // Returns -1 if (a + b) < tau, 0 if (a + b) == tau, +1 if (a + b) > tau (or indeterminate/NaN).
     [[nodiscard]] static __forceinline int CompareSumToThreshold(ScoreT a,
                                                                  ScoreT b,
                                                                  ScoreT tau) noexcept {
@@ -145,12 +138,12 @@ private:
             const uint64_t ub = static_cast<uint64_t>(b);
             const uint64_t ut = static_cast<uint64_t>(tau);
             const uint64_t s  = ua + ub;
-            if (s < ua) return 1; // 64-bit carry => sum > UINT64_MAX >= ut
+            if (s < ua) return 1;
             if (s < ut) return -1;
             if (s == ut) return 0;
             return 1;
         } else {
-            if (std::isnan(a) || std::isnan(b) || std::isnan(tau)) return 1; // Fail-safe: never prune
+            if (std::isnan(a) || std::isnan(b) || std::isnan(tau)) return 1;
             const double sum = static_cast<double>(a) + static_cast<double>(b);
             const double t   = static_cast<double>(tau);
             if (std::isnan(sum)) return 1;
@@ -194,8 +187,8 @@ private:
     std::vector<Entry> heap_;
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::TopKBoundPruner;
-} // namespace eng::algo
+}

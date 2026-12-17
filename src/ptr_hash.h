@@ -39,8 +39,6 @@ public:
         return (n_ == 0u) ? 0.0 : (static_cast<double>(SizeBytes()) * 8.0 / static_cast<double>(n_));
     }
 
-    // Builds an exact minimal perfect hash bijection from `n` distinct 64-bit hashes onto [0, n).
-    // Returns false if input contains duplicate 64-bit hashes or invalid arguments.
     bool Build(const uint64_t* key_hashes, size_t count) {
         Clear();
         if (count == 0u) return true;
@@ -56,7 +54,6 @@ public:
             return true;
         }
 
-        // Verify all input 64-bit hashes are distinct.
         {
             std::vector<uint64_t> sorted_chk(key_hashes, key_hashes + count);
             std::sort(sorted_chk.begin(), sorted_chk.end());
@@ -69,11 +66,10 @@ public:
 
         const uint32_t n = static_cast<uint32_t>(count);
 
-        // Tier 0: compact (~2.1-2.4 b/key); Tier 1: looser fallback load for adversarial sets.
         struct BuildConfig {
-            uint32_t lambda_num; // bucket target = n * lambda_den / lambda_num
+            uint32_t lambda_num;
             uint32_t lambda_den;
-            uint32_t extra_permille; // extra slots = max(min_extra, n * extra_permille / 1000)
+            uint32_t extra_permille;
             uint32_t min_extra;
             uint32_t max_seeds;
         };
@@ -144,7 +140,6 @@ public:
                 slot_owner.assign(num_slots, -1);
                 pending.clear();
 
-                // Recent eviction ring to prevent short cuckoo cycles.
                 static constexpr uint32_t kRecentLen = 16u;
                 uint32_t recent[kRecentLen];
                 for (uint32_t r = 0u; r < kRecentLen; ++r) recent[r] = 0xFFFFFFFFu;
@@ -200,7 +195,6 @@ public:
                         continue;
                     }
 
-                    // Cuckoo pilot eviction pass: choose lowest-cost displacement avoiding recent buckets.
                     if (++evictions > max_evictions) {
                         seed_ok = false;
                         break;
@@ -247,7 +241,7 @@ public:
                         if (self_ok && !hit_recent && score < best_score) {
                             best_score = score;
                             best_pilot = static_cast<int32_t>(p8);
-                            if (best_score <= 1ULL) break; // Optimal single size-1 eviction.
+                            if (best_score <= 1ULL) break;
                         }
                     }
 
@@ -290,7 +284,6 @@ public:
 
                 if (!seed_ok) continue;
 
-                // Remap occupied slots >= n into free holes in [0, n).
                 std::vector<uint32_t> free_holes;
                 free_holes.reserve(num_slots - n);
                 for (uint32_t s = 0u; s < n; ++s) {
@@ -322,7 +315,6 @@ public:
         return Build(key_hashes.empty() ? nullptr : key_hashes.data(), key_hashes.size());
     }
 
-    // Branchless minimal perfect hash lookup returning unique slot in [0, n).
     [[nodiscard]] inline uint32_t LookupSlot(uint64_t hash) const noexcept {
         if (n_ <= 1u) return 0u;
         const uint64_t hx     = Mix64(hash ^ seed_);
@@ -344,8 +336,6 @@ private:
         return ::eng::algo::bits::Mix64(x);
     }
 
-    // Cubic bucket skew: f(x) = (1/8) x + (7/16) x^2 + (7/16) x^3 in [0, 1).
-    // Produces larger early buckets and small late buckets for high-load cuckoo packing.
     [[nodiscard]] static inline uint32_t BucketOfStatic(uint64_t hx, uint32_t num_buckets) noexcept {
         const uint64_t x2     = MulHi64(hx, hx);
         const uint64_t x3     = MulHi64(x2, hx);
@@ -368,8 +358,8 @@ private:
 };
 static_assert(alignof(PtrHashIndex) <= 8u);
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::PtrHashIndex;
-} // namespace eng::algo
+}

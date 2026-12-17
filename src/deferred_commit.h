@@ -86,8 +86,6 @@ private:
             return;
         }
 
-        // Single-pass 8-byte histogram (8 KB on stack, fits in L1D) with automatic skip
-        // of constant byte lanes for strictly stable O(N) LSD radix sort on uint64_t keys.
         uint32_t hist[8][256]{};
         for (size_t i = 0u; i < n; ++i) {
             const uint64_t k = merged_[i].order_key;
@@ -104,7 +102,6 @@ private:
         const uint64_t first_key = merged_[0].order_key;
         const uint32_t n32       = static_cast<uint32_t>(n);
 
-        // Count active (non-constant) passes before touching scratch_
         uint32_t active_mask = 0u;
         for (uint32_t p = 0u; p < 8u; ++p) {
             const uint32_t fb = static_cast<uint32_t>((first_key >> (p * 8u)) & 0xFFULL);
@@ -112,7 +109,7 @@ private:
                 active_mask |= (1u << p);
             }
         }
-        if (active_mask == 0u) return; // All keys identical; preserve exact arrival order.
+        if (active_mask == 0u) return;
 
         scratch_.resize(n);
         std::vector<KeyedOp<OpT>>* src = &merged_;
@@ -140,7 +137,7 @@ private:
         if (src != &merged_) {
             merged_.swap(scratch_);
         }
-        scratch_.clear(); // Keep capacity warm for next tick while releasing moved-from ops.
+        scratch_.clear();
     }
 
     size_t GatherShards() {

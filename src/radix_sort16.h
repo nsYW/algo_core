@@ -31,8 +31,6 @@ inline void InsertionSortKeyVal16(KeyVal16* a, size_t n) noexcept {
     }
 }
 
-// O(N) 4-pass 8-bit LSD Radix Sort on signed int32_t key (XOR 0x80000000 -> unsigned order),
-// skipping any constant byte passes + tie-breaking equal keys by uint64_t val ascending.
 inline void RadixSortKeyVal16Sequential(KeyVal16* a, size_t n, std::vector<KeyVal16>& tmp) {
     if (!a || n <= 1u) return;
     if (n <= 32u) {
@@ -113,8 +111,6 @@ inline void RadixSortKeyVal16Sequential(KeyVal16* a, size_t n, std::vector<KeyVa
     }
 }
 
-// Floyd's Hole-Sift binary heap sift-down (half the memory writes of swap-sift;
-// preserves exact child-selection & tie-break semantics via PriorFn(a, b) == true when a has higher priority).
 template <typename ElemT, typename PriorFn>
 inline void FloydBinaryHeapSiftDown(ElemT* data, int32_t size, int32_t idx, PriorFn&& prior) noexcept {
     if (size <= 1 || idx < 0 || idx >= size) return;
@@ -138,4 +134,4 @@ inline void FloydBinaryHeapSiftDown(ElemT* data, int32_t size, int32_t idx, Prio
     }
 }
 
-} // namespace eng::algo
+}

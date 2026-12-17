@@ -106,19 +106,15 @@ struct LockFreePtrCache {
                     }
                     if (cur == key) return &sl.val;
                     if (cur == 1u) {
-                        // Bounded backoff exhausted while slot is still building;
-                        // do not advance probe to avoid duplicate key insertion.
+                        // Do not advance probe while slot is still building to prevent duplicate key insertion.
                         return nullptr;
                     }
                     if (cur == 0u) continue;
                 }
-                // cur > 1u && cur != key: committed different key, safe to advance probe.
                 saw_other_key = true;
                 break;
             }
             if (!saw_other_key) {
-                // Retries exhausted on an unresolved slot (0 or 1);
-                // abort rather than advancing and risking duplicate key insertion.
                 const uintptr_t final_cur = sl.key.load(std::memory_order_acquire);
                 if (final_cur == key) return &sl.val;
                 return nullptr;
@@ -165,7 +161,7 @@ struct AtomicWordBox {
     }
 };
 
-} // namespace detail
+}
 
 template <typename KeyT,
           typename ValueT,
@@ -185,7 +181,6 @@ public:
         detail::AtomicWordBox<ValueT> val{};
     };
 
-    // Single-shot wait-free lookup (never pauses; returns false immediately on concurrent writer).
     // Epoch 0 is reserved for uninitialized slots to prevent false hits on zero-initialized keys.
     __forceinline bool TryLookupOnce(uint32_t cur_epoch, const KeyT& key, ValueT& out_val) const noexcept {
         if (cur_epoch == 0u) return false;
@@ -278,10 +273,6 @@ private:
     Slot slots_[kSlots]{};
 };
 
-// 2-way set-associative seqlock cache with 1-bit clock/LRU victim toggle.
-// Enforces full writer atomic_thread_fence(acq_rel) after odd-seq publish and
-// dual reader acquire fences (after s0 load and before s1 validation).
-// Zero alignas(16+) on value structs so it is safe on stack, TLS, static, or heap.
 template <typename KeyT,
           typename ValueT,
           uint32_t kSets,
@@ -306,8 +297,6 @@ public:
         std::atomic<uint32_t> victim_bit{0};
     };
 
-    // Wait-free single-shot lookup across both ways (read-only; zero MESI dirtying).
-    // Epoch 0 is reserved for uninitialized entries.
     __forceinline bool TryLookupOnce(uint32_t cur_epoch, const KeyT& key, ValueT& out_val) const noexcept {
         if (cur_epoch == 0u) return false;
         const Set& st = sets_[HashFn::Hash(key) & kSetMask];
@@ -364,7 +353,6 @@ public:
         if (cur_epoch == 0u) return;
         Set& st = sets_[set_idx & kSetMask];
 
-        // 1) Prefer updating an existing live way for the same key or claiming a stale/empty way.
         uint32_t target = 2u;
         uint32_t stale_way = 2u;
         for (uint32_t w = 0u; w < 2u; ++w) {
@@ -398,7 +386,6 @@ public:
             }
         }
 
-        // 2) Both ways live: toggle 1-bit clock/LRU victim selector and evict victim way.
         const uint32_t vic = st.victim_bit.fetch_xor(1u, std::memory_order_relaxed) & 1u;
         if (!TryWriteWay(st.ways[vic], cur_epoch, key, val)) {
             (void)TryWriteWay(st.ways[vic ^ 1u], cur_epoch, key, val);
@@ -480,12 +467,7 @@ private:
     Set sets_[kSets]{};
 };
 
-// Wait-free single-word 64-bit atomic cache mapping (epoch, key_bits) -> 1-bit value.
-// Bit layout of each 64-bit entry:
-//   [63 .. 60]         : 4-bit reset generation salt (prevents stale stores across Reset())
-//   [59 .. kKeyBits+1] : session-relative epoch_off (0 reserved for empty)
-//   [kKeyBits .. 1]    : key (kKeyBits)
-//   [0]                : cached boolean bit (0 or 1)
+// Bits [63..60] hold 4-bit reset generation salt to prevent stale stores across Reset().
 template <uint32_t kTableBits, uint32_t kKeyBits>
 class AtomicEpochBitCache {
 public:

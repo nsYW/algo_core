@@ -11,7 +11,7 @@ namespace algo_core {
 
 class VerticalBitsetIndex {
 public:
-    static constexpr uint32_t kWordsPerBlock = 64u; // 64 * 64 = 4096 rules per super-block
+    static constexpr uint32_t kWordsPerBlock = 64u;
 
     void Clear() noexcept {
         num_rules_       = 0u;
@@ -26,8 +26,6 @@ public:
         attr_summary_.clear();
     }
 
-    // Registers a new rule requiring all attributes in [req_attrs, req_attrs + count).
-    // Returns the assigned 0-based rule ID. Call Finalize() after adding all rules.
     uint32_t AddRule(const uint32_t* req_attrs, size_t count) {
         finalized_ = false;
         const uint32_t rule_id = num_rules_++;
@@ -54,8 +52,6 @@ public:
         Finalize();
     }
 
-    // Transposes accumulated rules into vertical bit-slices V[a] + 2-level summary masks,
-    // ordered by descending rule-elimination count (deterministic tie-break by attr_id).
     void Finalize() {
         attrs_.clear();
         attr_bits_.clear();
@@ -145,7 +141,6 @@ public:
         finalized_ = true;
     }
 
-    // Evaluates ~OR_{a not in S} V[a]; attributes >= num_attr_words*64 are treated as absent.
     void QuerySatisfied(const uint64_t* entity_bits,
                         size_t num_attr_words,
                         std::vector<uint32_t>& out_rule_ids) const {
@@ -165,7 +160,6 @@ public:
                        out_rule_ids);
     }
 
-    // Generic predicate query: has_attr(uint32_t attr_id) -> bool.
     template <typename HasAttrFn>
     void QuerySatisfiedPred(HasAttrFn&& has_attr, std::vector<uint32_t>& out_rule_ids) const {
         out_rule_ids.clear();
@@ -193,7 +187,7 @@ public:
 
                 const uint64_t summ = attr_summary_[idx * static_cast<size_t>(nsb) + static_cast<size_t>(sb)];
                 uint64_t touch = summ & sb_mask;
-                if (touch == 0ULL) continue; // 2-level summary skips entire 4096-rule block in O(1)
+                if (touch == 0ULL) continue;
 
                 const uint64_t* const v_block =
                     attr_bits_.data() + idx * static_cast<size_t>(rw) + static_cast<size_t>(word_base);
@@ -861,11 +855,11 @@ private:
     std::vector<uint32_t>              rule_ids_;
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::VerticalBitsetIndex;
 template <size_t MaxAtoms = 64u, size_t MaxCores = 64u>
 using SpernerAntichainPruner = ::algo_core::SpernerAntichainPruner<MaxAtoms, MaxCores>;
 using ::algo_core::PrefixFactoredRuleTrie;
-} // namespace eng::algo
+}

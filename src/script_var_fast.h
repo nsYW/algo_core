@@ -46,8 +46,7 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     }
 }
 
-// MSVC x64 unordered_map<string, T> ABI: [+0x08] _Myhead, [+0x18] _Vec._Myfirst, [+0x30] _Mask;
-// node [+0x08] _Next, [+0x10] std::string key (size +0x20, cap +0x28).
+// MSVC x64 unordered_map ABI: [+0x08] _Myhead, [+0x18] _Vec._Myfirst, [+0x30] _Mask; node [+0x08] _Next, [+0x10] key.
 [[nodiscard]] ALGO_CORE_FORCEINLINE const uint8_t* MsvcUnorderedMapFindFnv1a(
     const uint8_t* umap, const char* key_ptr, uint64_t key_len) noexcept {
     if (!umap || (key_len > 0ULL && !key_ptr)) return nullptr;
@@ -78,7 +77,7 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     }
 }
 
-// Constructs MSVC x64 std::string in-place; rejects len >= 4000 to stay below _Big_allocation_threshold (0x1000).
+// Reject len >= 4000 to stay below MSVC _Big_allocation_threshold (0x1000) sentinel layout.
 [[nodiscard]] ALGO_CORE_FORCEINLINE bool ConstructMsvcStringFast(
     uint8_t* out_std_str,
     const char* src,
@@ -96,7 +95,7 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
         return true;
     }
     if (len < 4000u && op_new != nullptr) {
-        const size_t new_cap = len | 15u; // new_cap + 1 <= 4000 < 0x1000 (no big-alloc sentinel!)
+        const size_t new_cap = len | 15u;
         char* const dst = reinterpret_cast<char*>(op_new(new_cap + 1u));
         if (!dst) return false;
         std::memcpy(dst, src, len);
@@ -109,7 +108,6 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     return false;
 }
 
-// Baseline unaligned SSE2 2x64-bit pointer linear scan; returns index in [0, count) or count if absent.
 [[nodiscard]] ALGO_CORE_FORCEINLINE int32_t SimdFindPtr64_SSE2(
     void* const* data, int32_t count, const void* needle) noexcept {
     int32_t i = 0;
@@ -124,7 +122,6 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     return count;
 }
 
-// Baseline unaligned SSE2 4-entry (64B/cacheline) all-zero check on 16-byte {key64, val64} pairs.
 [[nodiscard]] ALGO_CORE_FORCEINLINE bool SimdPair16AllZeroSecond_SSE2(
     const uint8_t* data, int32_t count) noexcept {
     if (count <= 0) return true;
@@ -151,7 +148,6 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     return true;
 }
 
-// Baseline unaligned SSE2 2-entry key lookup on 16-byte {key64, val64} pairs.
 [[nodiscard]] ALGO_CORE_FORCEINLINE bool SimdPair16FindFirst_SSE2(
     const uint8_t* data, int32_t count, const void* key, int64_t& out_val) noexcept {
     if (count <= 0) return false;
@@ -182,7 +178,6 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     return false;
 }
 
-// Baseline unaligned SSE2 4x int64_t zero-block test: returns true iff any of p[0..3] != 0.
 [[nodiscard]] ALGO_CORE_FORCEINLINE bool SimdAnyNonZero4Int64_SSE2(const int64_t* p) noexcept {
     const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
     const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 2));
@@ -190,4 +185,4 @@ ALGO_CORE_FORCEINLINE void CopyAsciiLower(char* __restrict dst, const char* __re
     return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_or_si128(a, b), z)) != 0xFFFF;
 }
 
-} // namespace algo
+}

@@ -35,11 +35,8 @@ struct AltLandmarks {
     bool                 valid             = false;
     uint32_t             active_stride_    = 0u;
     bool                 use_i32_nm_       = true;
-    // Node-major distance tables: [u * kStride + k], keeping all landmarks for node u
-    // packed into 1-2 contiguous cache lines for baseline SSE2 SIMD lower-bound queries.
-    std::vector<int32_t> fwd_nm_;   // dist(L_k -> u)
-    std::vector<int32_t> rev_nm_;   // dist(u -> L_k)
-    // Lazy 64-bit node-major fallback used only if any finite graph distance exceeds INT32_MAX - 1.
+    std::vector<int32_t> fwd_nm_;
+    std::vector<int32_t> rev_nm_;
     std::vector<int64_t> fwd_nm64_;
     std::vector<int64_t> rev_nm64_;
 
@@ -91,8 +88,6 @@ struct AltLandmarks {
         }
     }
 
-    // Builds up to MaxLandmarks directed landmarks using highest-degree seed + farthest-point selection.
-    // Landmarks are chosen from [0, primary_nodes); distances are computed over [0, total_node_count).
     int32_t Build(int32_t primary_nodes,
                   int32_t total_node_count,
                   const int32_t* fwd_off,
@@ -269,15 +264,12 @@ struct AltLandmarks {
     }
 
 #if ALGO_CORE_ALT_HAS_SSE2
-    // Exact branchless baseline SSE2 signed 32-bit max (no SSE4.1 _mm_max_epi32 required).
     [[nodiscard]] static __forceinline __m128i Sse2MaxEpi32(__m128i a, __m128i b) noexcept {
         const __m128i gt = _mm_cmpgt_epi32(a, b);
         return _mm_or_si128(_mm_and_si128(gt, a), _mm_andnot_si128(gt, b));
     }
 #endif
 
-    // Admissible & consistent directed ALT lower bound for dist(u -> goal).
-    // Returns kInf when landmark reachability provably implies goal is unreachable from u.
     [[nodiscard]] __forceinline int64_t ComputeLowerBound(int32_t u, int32_t goal) const noexcept {
         if (!valid || u == goal) return 0LL;
         if (u < 0 || u >= total_nodes || goal < 0 || goal >= total_nodes) return 0LL;
@@ -302,16 +294,13 @@ struct AltLandmarks {
                 const __m128i vu_r = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ur + k));
                 const __m128i vg_r = _mm_loadu_si128(reinterpret_cast<const __m128i*>(gr + k));
 
-                // Forward unreachable: dg_f == kInf32 && du_f < kInf32
                 const __m128i unreach_f = _mm_andnot_si128(_mm_cmpeq_epi32(vu_f, vinf),
                                                            _mm_cmpeq_epi32(vg_f, vinf));
-                // Reverse unreachable: dg_r < kInf32 && du_r == kInf32
                 const __m128i unreach_r = _mm_andnot_si128(_mm_cmpeq_epi32(vg_r, vinf),
                                                            _mm_cmpeq_epi32(vu_r, vinf));
                 vunreach = _mm_or_si128(vunreach, _mm_or_si128(unreach_f, unreach_r));
 
-                // All stored entries are in [0, kInf32], so a - b never overflows signed int32_t.
-                // Any unreachable non-terminal lane yields <= 0 and is dominated by vmax >= 0.
+                // Stored entries in [0, kInf32], so a - b never overflows signed int32_t.
                 const __m128i diff_f = _mm_sub_epi32(vg_f, vu_f);
                 const __m128i diff_r = _mm_sub_epi32(vu_r, vg_r);
                 vmax = Sse2MaxEpi32(vmax, Sse2MaxEpi32(diff_f, diff_r));
@@ -402,7 +391,6 @@ struct AltAStarKey {
     }
 };
 
-// Reusable indexed 4-ary A* scratch workspace with O(1) epoch reset (TLS-safe, no alignas).
 struct AltAStarScratch {
     static constexpr uint8_t kUnvisited = 0u;
     static constexpr uint8_t kOpen      = 1u;
@@ -466,11 +454,11 @@ struct AltAStarScratch {
     [[nodiscard]] __forceinline HeapEntry PopMin() noexcept { return open_heap.Pop(); }
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::AltDirectedEdge;
 using ::algo_core::AltLandmarks;
 using ::algo_core::AltAStarKey;
 using ::algo_core::AltAStarScratch;
-} // namespace eng::algo
+}

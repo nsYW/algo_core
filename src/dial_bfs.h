@@ -124,8 +124,6 @@ struct DialBucketQueue {
         }
     }
 
-    // Pushes node at non-negative integer cost.
-    // Requires (cost - cur_cost) < MaxCostBuckets while non-empty; returns false on overflow.
     bool Push(uint32_t cost, NodeT node) {
         if (total_count == 0u) {
             cur_cost = cost;
@@ -172,8 +170,8 @@ struct DialBucketQueue {
     [[nodiscard]] __forceinline uint32_t CurrentCost() const noexcept { return cur_cost; }
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::DialBucketQueue;
-} // namespace eng::algo
+}

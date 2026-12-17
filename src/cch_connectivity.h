@@ -12,8 +12,8 @@ class WitnessSpanningForest {
 public:
     struct AdjEntry {
         int32_t to      = 0;
-        int32_t mult    = 1;  // Multiplicity for parallel undirected edges
-        uint8_t is_tree = 0u; // 1 = spanning-forest witness edge, 0 = non-tree edge
+        int32_t mult    = 1;
+        uint8_t is_tree = 0u;
     };
 
     WitnessSpanningForest() noexcept = default;
@@ -142,7 +142,6 @@ public:
         return true;
     }
 
-    // O(1) for non-tree edges; O(min(|T_u|, |T_v|)) interleaved bidirectional BFS on tree cuts.
     bool RemoveEdge(int32_t u, int32_t v) {
         if (u < 0 || u >= num_nodes_ || v < 0 || v >= num_nodes_ || u == v) return false;
 
@@ -249,7 +248,6 @@ public:
             }
         }
 
-        // The exhausted queue enumerated the entire smaller subtree.
         const bool                  side1_done = (head1 == q1_.size());
         const uint8_t               small_side = side1_done ? 1u : 2u;
         const std::vector<int32_t>& small_vec  = side1_done ? q1_ : q2_;
@@ -309,8 +307,8 @@ private:
     std::vector<int32_t>                q2_;
 };
 
-} // namespace algo_core
+}
 
 namespace eng::algo {
 using ::algo_core::WitnessSpanningForest;
-} // namespace eng::algo
+}
