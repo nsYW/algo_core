@@ -37,12 +37,26 @@ public:
                             : reinterpret_cast<const char*>(k);
     }
 
+    [[nodiscard]] static ALGO_CORE_FORCEINLINE bool AsciiStrCaseEqNul(
+        const char* a, const char* b) noexcept {
+        if (a == b) return true;
+        if (!a || !b) return false;
+        for (size_t i = 0u;; ++i) {
+            uint32_t c1 = static_cast<uint8_t>(a[i]);
+            uint32_t c2 = static_cast<uint8_t>(b[i]);
+            if (c1 != c2) {
+                if (static_cast<uint32_t>(c1 - 0x41u) <= 0x19u) c1 += 0x20u;
+                if (static_cast<uint32_t>(c2 - 0x41u) <= 0x19u) c2 += 0x20u;
+                if (c1 != c2) return false;
+            }
+            if (c1 == 0u) return true;
+        }
+    }
+
     [[nodiscard]] static ALGO_CORE_FORCEINLINE bool KeyEquals(
-        const uint8_t* k, uint32_t nhash, uint64_t nlen, const char* nstr) noexcept {
+        const uint8_t* k, uint32_t nhash, uint64_t /*nlen*/, const char* nstr) noexcept {
         if (*reinterpret_cast<const uint32_t*>(k + 0x20) != nhash) return false;
-        if (*reinterpret_cast<const uint64_t*>(k + 0x10) != nlen) return false;
-        if (nlen == 0ULL) return true;
-        return SwarStrEq(KeyData(k), nstr, static_cast<size_t>(nlen));
+        return AsciiStrCaseEqNul(KeyData(k), nstr);
     }
 
     [[nodiscard]] static ALGO_CORE_FORCEINLINE int32_t LinearScan(
@@ -110,7 +124,11 @@ public:
         for (;;) {
             const HashedStrSlot s = e->table[pos];
             if (s.idx_plus_1 == 0u) {
-                return -1;
+                const int32_t fb = LinearScan(keys, n, nhash, nlen, nstr);
+                if (fb >= 0) {
+                    Rebuild(*e, keys, n, keys_cap, session_epoch);
+                }
+                return fb;
             }
             const int32_t idx = static_cast<int32_t>(s.idx_plus_1 - 1u);
             if (idx >= n) {

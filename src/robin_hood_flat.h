@@ -168,7 +168,7 @@ static_assert(alignof(PdxStringView) == 8u);
 
     const uint8_t* b = buckets + idx * 0x18LL;
     uint32_t psl = 1u;
-    if (static_cast<uint32_t>(b[4]) >= psl) {
+    if (static_cast<uint32_t>(b[4]) >= psl && b[4] != 0xFFu) {
         do {
             uint64_t bk = 0u;
             std::memcpy(&bk, b + 0x08, sizeof(uint64_t));
@@ -177,7 +177,7 @@ static_assert(alignof(PdxStringView) == 8u);
             }
             b += 0x18;
             ++psl;
-        } while (psl <= static_cast<uint32_t>(b[4]));
+        } while (psl <= static_cast<uint32_t>(b[4]) && b[4] != 0xFFu);
     }
     return nullptr;
 }
