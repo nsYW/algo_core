@@ -1,0 +1,28 @@
+name: CI (algo_core Win64)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout algo_core
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure & Build algo_core + Unit Tests (MSVC x64 Release)
+        run: |
+          cmake -S . -B build -A x64 -DALGO_CORE_BUILD_TESTS=ON
+          cmake --build build --config Release -- /m
+
+      - name: Run algo_core Unit Tests
+        run: .\build\Release\test_algo_core.exe

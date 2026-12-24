@@ -51,18 +51,22 @@ class MsvcStringMapMirror {
         std::vector<Slot> slots;
     };
 
-    static constexpr uint32_t kReaderShards = 64u;
+    static constexpr uint32_t kReaderSlots = 128u;
 
-    struct alignas(64) ReaderShard {
-        std::atomic<uint64_t> active{0ULL};
-        uint8_t               pad[56]{};
+    struct alignas(128) ReaderSlot {
+        std::atomic<uint32_t> owner_tid{0u};
+        std::atomic<uint32_t> depth{0u};
+        uint8_t               pad[120]{};
     };
 
     struct ReaderGuard {
-        std::atomic<uint64_t>* cnt = nullptr;
+        std::atomic<uint32_t>* slot_depth = nullptr;
+        std::atomic<uint64_t>* fallback_cnt = nullptr;
+        uint32_t prev_depth = 0u;
         bool active = false;
 
-        explicit ReaderGuard(std::atomic<uint64_t>* c) noexcept : cnt(c) {
+        ReaderGuard(std::atomic<uint32_t>* sd, std::atomic<uint64_t>* fb) noexcept
+            : slot_depth(sd), fallback_cnt(fb) {
             Acquire();
         }
         ~ReaderGuard() noexcept {
@@ -72,41 +76,79 @@ class MsvcStringMapMirror {
         ReaderGuard& operator=(const ReaderGuard&) = delete;
 
         __forceinline void Acquire() noexcept {
-            if (!active && cnt) {
-                cnt->fetch_add(1ULL, std::memory_order_acq_rel);
+            if (active) return;
+#if defined(_WIN32)
+            if (slot_depth) {
+                prev_depth = slot_depth->load(std::memory_order_relaxed);
+                // Plain MOV store paired with writer-side FlushProcessWriteBuffers() IPI (0 LOCK XADD on reads).
+                slot_depth->store(prev_depth + 1u, std::memory_order_relaxed);
+                std::atomic_signal_fence(std::memory_order_acq_rel);
+                active = true;
+                return;
+            }
+#endif
+            if (fallback_cnt) {
+                fallback_cnt->fetch_add(1ULL, std::memory_order_acq_rel);
                 active = true;
             }
         }
         __forceinline void Release() noexcept {
-            if (active && cnt) {
-                cnt->fetch_sub(1ULL, std::memory_order_release);
+            if (!active) return;
+#if defined(_WIN32)
+            if (slot_depth) {
+                std::atomic_signal_fence(std::memory_order_release);
+                slot_depth->store(prev_depth, std::memory_order_relaxed);
+                active = false;
+                return;
+            }
+#endif
+            if (fallback_cnt) {
+                fallback_cnt->fetch_sub(1ULL, std::memory_order_release);
                 active = false;
             }
         }
     };
 
-    std::atomic<const Snapshot*> cur_{nullptr};
-    ReaderShard*                 reader_shards_{nullptr};
-    std::atomic<uint64_t>        fallback_readers_{0ULL};
-    uint8_t                      pad_[64]{};
-    std::atomic_flag             build_lock_ = ATOMIC_FLAG_INIT;
-    std::vector<const Snapshot*> retired_;
+    alignas(128) std::atomic<const Snapshot*> cur_{nullptr};
+    ReaderSlot*                               reader_slots_{nullptr};
+    alignas(128) std::atomic<uint64_t>        fallback_readers_{0ULL};
+    alignas(128) std::atomic_flag             build_lock_ = ATOMIC_FLAG_INIT;
+    std::vector<const Snapshot*>              retired_;
 
-    __forceinline static uint32_t CurrentThreadShardIndex() noexcept {
+    __forceinline static uint32_t CurrentThreadIdNonZero() noexcept {
 #if defined(_WIN32)
         const uint32_t tid = static_cast<uint32_t>(::GetCurrentThreadId());
-        return ((tid * 0x9E3779B1u) >> 26) & (kReaderShards - 1u);
+        return tid ? tid : 1u;
 #else
         const size_t h = std::hash<std::thread::id>{}(std::this_thread::get_id());
-        return static_cast<uint32_t>((h * 0x9E3779B97F4A7C15ULL) >> 58) & (kReaderShards - 1u);
+        const uint32_t tid = static_cast<uint32_t>(h ^ (h >> 32));
+        return tid ? tid : 1u;
 #endif
     }
 
-    __forceinline std::atomic<uint64_t>* LocalReaderCounter() noexcept {
-        if (reader_shards_) {
-            return &reader_shards_[CurrentThreadShardIndex()].active;
+    __forceinline std::atomic<uint32_t>* AcquireLocalReaderSlot() noexcept {
+#if defined(_WIN32)
+        if (!reader_slots_) return nullptr;
+        const uint32_t tid = CurrentThreadIdNonZero();
+        const uint32_t start = ((tid * 0x9E3779B1u) >> 25) & (kReaderSlots - 1u);
+        for (uint32_t probe = 0u; probe < 16u; ++probe) {
+            ReaderSlot& s = reader_slots_[(start + probe) & (kReaderSlots - 1u)];
+            const uint32_t owner = s.owner_tid.load(std::memory_order_relaxed);
+            if (owner == tid) {
+                return &s.depth;
+            }
+            if (owner == 0u) {
+                uint32_t exp = 0u;
+                if (s.owner_tid.compare_exchange_strong(exp, tid, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                    return &s.depth;
+                }
+                if (exp == tid) {
+                    return &s.depth;
+                }
+            }
         }
-        return &fallback_readers_;
+#endif
+        return nullptr;
     }
 
     static void FlushReaderMemoryBarriers() noexcept {
@@ -118,9 +160,9 @@ class MsvcStringMapMirror {
     }
 
     bool AllReadersDrained() const noexcept {
-        if (reader_shards_) {
-            for (uint32_t i = 0u; i < kReaderShards; ++i) {
-                if (reader_shards_[i].active.load(std::memory_order_acquire) != 0ULL) {
+        if (reader_slots_) {
+            for (uint32_t i = 0u; i < kReaderSlots; ++i) {
+                if (reader_slots_[i].depth.load(std::memory_order_acquire) != 0u) {
                     return false;
                 }
             }
@@ -246,14 +288,14 @@ class MsvcStringMapMirror {
 
 public:
     MsvcStringMapMirror() noexcept
-        : reader_shards_(new (std::nothrow) ReaderShard[kReaderShards]()) {}
+        : reader_slots_(new (std::nothrow) ReaderSlot[kReaderSlots]()) {}
     MsvcStringMapMirror(const MsvcStringMapMirror&) = delete;
     MsvcStringMapMirror& operator=(const MsvcStringMapMirror&) = delete;
 
     ~MsvcStringMapMirror() noexcept {
         Reset(false);
-        delete[] reader_shards_;
-        reader_shards_ = nullptr;
+        delete[] reader_slots_;
+        reader_slots_ = nullptr;
     }
 
     __forceinline bool TryFind(const void* map_base_void, const void* std_str_key, void*& out_val) noexcept {
@@ -268,7 +310,7 @@ public:
         if (!ReadMsvcStdStringView(std_str_key, kdata, klen)) return false;
 
         const uintptr_t map_u = reinterpret_cast<uintptr_t>(map_base);
-        ReaderGuard guard(LocalReaderCounter());
+        ReaderGuard guard(AcquireLocalReaderSlot(), &fallback_readers_);
         const Snapshot* snap = cur_.load(std::memory_order_acquire);
         if (!snap || snap->map_ptr != map_u || snap->head_ptr != head || snap->map_size != sz) {
             guard.Release();
