@@ -22,6 +22,33 @@
 
 namespace algo {
 
+// Keep both predicate outcomes for one pass. Keys above the bounded prefix
+// fall back to the predicate without touching the local array.
+template<uint32_t Capacity>
+class ScanPredicateMemo {
+    static_assert(Capacity > 0);
+    enum Answer : uint8_t { Unknown, Rejected, Accepted };
+    const uint32_t limit_;
+    Answer entries_[Capacity];
+
+public:
+    explicit ALGO_CORE_FORCEINLINE ScanPredicateMemo(uint32_t count) noexcept
+        : limit_(count < Capacity ? count : Capacity) {
+        std::memset(entries_, Unknown, limit_);
+    }
+
+    template<typename Predicate>
+    [[nodiscard]] ALGO_CORE_FORCEINLINE bool Test(uint32_t key, Predicate&& eval)
+        noexcept(noexcept(static_cast<bool>(eval()))) {
+        Answer answer = key < limit_ ? entries_[key] : Unknown;
+        if (answer == Unknown) {
+            answer = eval() ? Accepted : Rejected;
+            if (key < limit_) entries_[key] = answer;
+        }
+        return answer == Accepted;
+    }
+};
+
 namespace detail {
 
 ALGO_CORE_FORCEINLINE void MemoCpuPause() noexcept {
@@ -406,4 +433,5 @@ public:
 namespace eng::algo {
 using ::algo::Bit31PartitionedTlsMemo;
 using ::algo::EpochSeqlockCache;
+using ::algo::ScanPredicateMemo;
 }

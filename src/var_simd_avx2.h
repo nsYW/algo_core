@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <emmintrin.h>
 
 namespace algo::bitset_simd {
 
@@ -8,6 +9,33 @@ bool HasVarSimdAvx2();
 
 bool ScanU16ArrayAvx2(const uint16_t* beg, const uint16_t* end, uint16_t needle);
 bool ScanU16ArrayScalar(const uint16_t* beg, const uint16_t* end, uint16_t needle);
+
+__forceinline bool SimdScanU16Array(const uint16_t* beg, const uint16_t* end, uint16_t value) {
+    if (!beg || !end || beg >= end) return false;
+    ptrdiff_t n = end - beg;
+    if (n >= 16 && HasVarSimdAvx2()) {
+        return ScanU16ArrayAvx2(beg, end, value);
+    }
+    if (n >= 8) {
+        __m128i needle = _mm_set1_epi16(static_cast<short>(value));
+        const uint16_t* last = end - 8;
+        for (auto* p = beg; p < last; p += 8) {
+            __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            if (_mm_movemask_epi8(_mm_cmpeq_epi16(v, needle)) != 0) return true;
+        }
+        const auto tail = _mm_loadu_si128(reinterpret_cast<const __m128i*>(last));
+        return _mm_movemask_epi8(_mm_cmpeq_epi16(tail, needle)) != 0;
+    }
+    if (n >= 4) {
+        // Use both low halves so no zero-filled lane can match a zero ID.
+        const auto a = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(beg));
+        const auto b = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(end - 4));
+        return _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_unpacklo_epi64(a, b),
+                                 _mm_set1_epi16(static_cast<short>(value)))) != 0;
+    }
+    if (n == 1) return beg[0] == value;
+    return (beg[0] == value) | (beg[1] == value) | (end[-1] == value);
+}
 
 bool BitsetHasAll256Avx2(const uint64_t state4[4], const uint64_t req4[4]);
 bool BitsetHasAll256Scalar(const uint64_t state4[4], const uint64_t req4[4]);

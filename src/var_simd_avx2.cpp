@@ -11,30 +11,34 @@ namespace algo::bitset_simd {
 bool ScanU16ArrayAvx2(const uint16_t* beg, const uint16_t* end, uint16_t needle) {
     if (!beg || !end || beg >= end) return false;
     ptrdiff_t n = end - beg;
-    const uint16_t* p = beg;
-
+    // The last full vector ends exactly at end. Previously compared lanes
+    // may be inspected twice, which is harmless for a membership test.
     if (n >= 16) {
-        const __m256i v_needle = _mm256_set1_epi16(static_cast<short>(needle));
-        const uint16_t* vec_end = beg + (n & ~ptrdiff_t(15));
-        for (; p < vec_end; p += 16) {
-            __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
-            if (_mm256_movemask_epi8(_mm256_cmpeq_epi16(v, v_needle)) != 0) {
-                return true;
-            }
+        const auto key = _mm256_set1_epi16(static_cast<short>(needle));
+        const uint16_t* last = end - 16;
+        for (auto* p = beg; p < last; p += 16) {
+            auto values = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+            if (_mm256_movemask_epi8(_mm256_cmpeq_epi16(values, key))) return true;
         }
+        auto tail = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(last));
+        return _mm256_movemask_epi8(_mm256_cmpeq_epi16(tail, key)) != 0;
     }
-    if (end - p >= 8) {
-        const __m128i v_needle128 = _mm_set1_epi16(static_cast<short>(needle));
-        __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi16(v, v_needle128)) != 0) {
-            return true;
-        }
-        p += 8;
+    if (n >= 8) {
+        const auto key = _mm_set1_epi16(static_cast<short>(needle));
+        auto head = _mm_loadu_si128(reinterpret_cast<const __m128i*>(beg));
+        auto tail = _mm_loadu_si128(reinterpret_cast<const __m128i*>(end - 8));
+        return _mm_movemask_epi8(_mm_or_si128(
+            _mm_cmpeq_epi16(head, key), _mm_cmpeq_epi16(tail, key))) != 0;
     }
-    for (; p < end; ++p) {
-        if (*p == needle) return true;
+    if (n >= 4) {
+        // Use both low halves so no zero-filled lane can match a zero ID.
+        const auto a = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(beg));
+        const auto b = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(end - 4));
+        return _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_unpacklo_epi64(a, b),
+                                 _mm_set1_epi16(static_cast<short>(needle)))) != 0;
     }
-    return false;
+    if (n == 1) return beg[0] == needle;
+    return (beg[0] == needle) | (beg[1] == needle) | (end[-1] == needle);
 }
 
 bool BitsetHasAll256Avx2(const uint64_t state4[4], const uint64_t req4[4]) {
