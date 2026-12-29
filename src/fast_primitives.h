@@ -1,10 +1,71 @@
 #pragma once
+#include "algo_bit_ops.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <emmintrin.h>
 
 namespace eng::algo {
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE bool AsciiCaseInsensitiveEqNulStop(const char* a, const char* b, size_t n) noexcept {
+    size_t i = 0u;
+    while (i + 8u <= n) {
+        uint64_t w1 = 0ULL;
+        uint64_t w2 = 0ULL;
+        std::memcpy(&w1, a + i, 8u);
+        std::memcpy(&w2, b + i, 8u);
+        const bool has_nul = (((w1 - 0x0101010101010101ULL) & ~w1 & 0x8080808080808080ULL) != 0ULL);
+        const uint64_t diff = w1 ^ w2;
+        if (diff == 0ULL && !has_nul) {
+            i += 8u;
+            continue;
+        }
+        if ((diff & ~0x2020202020202020ULL) != 0ULL && !has_nul) {
+            return false;
+        }
+        break;
+    }
+    for (; i < n; ++i) {
+        uint32_t c1 = static_cast<uint8_t>(a[i]);
+        uint32_t c2 = static_cast<uint8_t>(b[i]);
+        if (static_cast<uint32_t>(c1 - 0x41u) <= 0x19u) c1 += 0x20u;
+        if (static_cast<uint32_t>(c2 - 0x41u) <= 0x19u) c2 += 0x20u;
+        if (c1 != c2) return false;
+        if (c1 == 0u) return true;
+    }
+    return true;
+}
+
+#if UINTPTR_MAX == UINT64_MAX
+[[nodiscard]] ALGO_CORE_FORCEINLINE uint8_t ScanPtrArraySse2U8(const void* const* arr, int32_t count, const void* target) noexcept {
+    if (!arr || count <= 0) return 0u;
+    const uint64_t key = reinterpret_cast<uint64_t>(target);
+    const __m128i needle = _mm_set1_epi64x(static_cast<long long>(key));
+    int32_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i));
+        const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i + 2));
+        const int m0 = _mm_movemask_epi8(_mm_cmpeq_epi32(v0, needle));
+        const int m1 = _mm_movemask_epi8(_mm_cmpeq_epi32(v1, needle));
+        if ((m0 & 0x00FF) == 0x00FF || (m0 & 0xFF00) == 0xFF00 ||
+            (m1 & 0x00FF) == 0x00FF || (m1 & 0xFF00) == 0xFF00) {
+            return 1u;
+        }
+    }
+    for (; i + 2 <= count; i += 2) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i));
+        const int m = _mm_movemask_epi8(_mm_cmpeq_epi32(v, needle));
+        if ((m & 0x00FF) == 0x00FF || (m & 0xFF00) == 0xFF00) {
+            return 1u;
+        }
+    }
+    if (i < count && arr[i] == target) {
+        return 1u;
+    }
+    return 0u;
+}
+#endif
 
 inline void SimdFill16(uint16_t* dst, size_t count, uint16_t val) noexcept {
     if (!dst || count == 0u) return;

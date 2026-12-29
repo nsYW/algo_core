@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <emmintrin.h>
 
 namespace algo {
 
@@ -59,25 +60,94 @@ public:
         return AsciiStrCaseEqNul(KeyData(k), nstr);
     }
 
-    [[nodiscard]] static ALGO_CORE_FORCEINLINE int32_t LinearScan(
-        const uint8_t* keys, int32_t n, uint32_t nhash, uint64_t nlen, const char* nstr) noexcept {
-        for (int32_t i = 0; i < n; ++i) {
-            if (KeyEquals(keys + static_cast<size_t>(i) * kKeyStride, nhash, nlen, nstr)) {
+private:
+    template<class Equal>
+    static ALGO_CORE_FORCEINLINE int32_t ScanLive(
+        const uint8_t* keys, int32_t n, uint32_t nhash, Equal eq) noexcept {
+        if (!keys || n <= 0) return -1;
+        int32_t i = 0;
+        for (; i <= n - 8; i += 8) {
+            const auto* p = keys + static_cast<size_t>(i) * kKeyStride;
+            const auto hit = [&](int j) { return KeyHashAt(p, j) == nhash; };
+            if (hit(0) || hit(1) || hit(2) || hit(3) ||
+                hit(4) || hit(5) || hit(6) || hit(7)) break;
+        }
+        if (n - i >= 4 && n - i < 8) {
+            const auto* p = keys + static_cast<size_t>(i) * kKeyStride;
+            if (KeyHashAt(p, 0) != nhash && KeyHashAt(p, 1) != nhash &&
+                KeyHashAt(p, 2) != nhash && KeyHashAt(p, 3) != nhash) i += 4;
+        }
+        for (; i <= n - 4; i += 4) {
+            const uint8_t* base = keys + static_cast<size_t>(i) * kKeyStride;
+            if (eq(base)) return i;
+            if (eq(base + kKeyStride)) return i + 1;
+            if (eq(base + 2 * kKeyStride)) return i + 2;
+            if (eq(base + 3 * kKeyStride)) return i + 3;
+        }
+        for (; i < n; ++i) {
+            if (eq(keys + static_cast<size_t>(i) * kKeyStride)) {
                 return i;
             }
         }
         return -1;
     }
 
-    [[nodiscard]] int32_t Find(const uint8_t* keys,
-                               int32_t n,
-                               uint32_t nhash,
-                               uint64_t nlen,
-                               const char* nstr,
-                               uint64_t session_epoch,
-                               int32_t keys_cap = 0) noexcept {
+    static ALGO_CORE_FORCEINLINE __m128i FoldAscii(__m128i x) noexcept {
+        const auto upper = _mm_cmpgt_epi8(_mm_add_epi8(x, _mm_set1_epi8(37)), _mm_set1_epi8(101));
+        return _mm_or_si128(x, _mm_and_si128(upper, _mm_set1_epi8(0x20)));
+    }
+
+    static ALGO_CORE_FORCEINLINE bool RecordEqual(const uint8_t* k, const uint8_t* needle) noexcept {
+        const auto* a = KeyData(k);
+        const auto* b = KeyData(needle);
+        if (a == b) return true;
+        if (!a || !b) return false;
+        if (((static_cast<uint8_t>(*a) ^ static_cast<uint8_t>(*b)) & 0xdfu) != 0u) return false;
+        const bool inline_a = a == reinterpret_cast<const char*>(k);
+        const bool inline_b = b == reinterpret_cast<const char*>(needle);
+        if ((!inline_a && *reinterpret_cast<const uint64_t*>(k + 0x10) < 16u) ||
+            (!inline_b && *reinterpret_cast<const uint64_t*>(needle + 0x10) < 16u))
+            return AsciiStrCaseEqNul(a, b);
+        const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a));
+        const auto y = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b));
+        const unsigned nul = _mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_setzero_si128()));
+        const unsigned same = _mm_movemask_epi8(_mm_cmpeq_epi8(FoldAscii(x), FoldAscii(y)));
+        if (((same ^ 0xffffu) & (nul ^ (nul - 1u))) != 0) return false;
+        return nul != 0 || AsciiStrCaseEqNul(a + 16, b + 16);
+    }
+
+public:
+    [[nodiscard]] static ALGO_CORE_FORCEINLINE int32_t FindLiveRecord(
+        const uint8_t* keys, int32_t n, const uint8_t* needle) noexcept {
+        if (!needle) return -1;
+        const uint32_t hash = KeyHashAt(needle, 0);
+        return ScanLive(keys, n, hash, [=](const uint8_t* k) {
+            return KeyHashAt(k, 0) == hash && RecordEqual(k, needle);
+        });
+    }
+
+    [[nodiscard]] static ALGO_CORE_FORCEINLINE int32_t LinearScan(
+        const uint8_t* keys, int32_t n, uint32_t nhash, uint64_t nlen, const char* nstr) noexcept {
+        return ScanLive(keys, n, nhash, [=](const uint8_t* k) {
+            return KeyEquals(k, nhash, nlen, nstr);
+        });
+    }
+
+    [[nodiscard]] ALGO_CORE_FORCEINLINE int32_t Find(
+        const uint8_t* keys, int32_t n, uint32_t nhash, uint64_t nlen,
+        const char* nstr, uint64_t /*session_epoch*/, int32_t /*keys_cap*/ = 0) noexcept {
+        return LinearScan(keys, n, nhash, nlen, nstr);
+    }
+
+    [[nodiscard]] int32_t FindAppendOnly(const uint8_t* keys,
+                                         int32_t n,
+                                         uint32_t nhash,
+                                         uint64_t nlen,
+                                         const char* nstr,
+                                         uint64_t mutation_epoch,
+                                         int32_t keys_cap = 0) noexcept {
         if (n <= 0 || !keys) return -1;
-        if (n < kMinIndexEntries || (session_epoch & 1ULL) != 0ULL) {
+        if (n < kMinIndexEntries || (mutation_epoch & 1ULL) != 0ULL) {
             return LinearScan(keys, n, nhash, nlen, nstr);
         }
 
@@ -101,19 +171,19 @@ public:
 
         const bool same_base = (hit != nullptr &&
                                 e->table != nullptr &&
-                                e->session_epoch == session_epoch &&
+                                e->mutation_epoch == mutation_epoch &&
                                 e->keys_cap == keys_cap &&
                                 e->indexed_n > 0 &&
                                 n >= e->indexed_n &&
                                 CanaryMatches(*e, keys));
 
         if (!same_base) {
-            if (!Rebuild(*e, keys, n, keys_cap, session_epoch)) {
+            if (!Rebuild(*e, keys, n, keys_cap, mutation_epoch)) {
                 return LinearScan(keys, n, nhash, nlen, nstr);
             }
         } else if (n > e->indexed_n) {
             if (!Append(*e, keys, n)) {
-                if (!Rebuild(*e, keys, n, keys_cap, session_epoch)) {
+                if (!Rebuild(*e, keys, n, keys_cap, mutation_epoch)) {
                     return LinearScan(keys, n, nhash, nlen, nstr);
                 }
             }
@@ -126,19 +196,19 @@ public:
             if (s.idx_plus_1 == 0u) {
                 const int32_t fb = LinearScan(keys, n, nhash, nlen, nstr);
                 if (fb >= 0) {
-                    Rebuild(*e, keys, n, keys_cap, session_epoch);
+                    Rebuild(*e, keys, n, keys_cap, mutation_epoch);
                 }
                 return fb;
             }
             const int32_t idx = static_cast<int32_t>(s.idx_plus_1 - 1u);
             if (idx >= n) {
-                Rebuild(*e, keys, n, keys_cap, session_epoch);
+                Rebuild(*e, keys, n, keys_cap, mutation_epoch);
                 return LinearScan(keys, n, nhash, nlen, nstr);
             }
             const uint8_t* const live_k = keys + static_cast<size_t>(idx) * kKeyStride;
             const uint32_t live_h = *reinterpret_cast<const uint32_t*>(live_k + 0x20);
             if (live_h != s.hash) {
-                Rebuild(*e, keys, n, keys_cap, session_epoch);
+                Rebuild(*e, keys, n, keys_cap, mutation_epoch);
                 return LinearScan(keys, n, nhash, nlen, nstr);
             }
             if (s.hash == nhash && KeyEquals(live_k, nhash, nlen, nstr)) {
@@ -161,7 +231,7 @@ private:
         uint32_t       h_mid         = 0u;
         uint32_t       h_q3          = 0u;
         uint32_t       h_last        = 0u;
-        uint64_t       session_epoch = 0ULL;
+        uint64_t       mutation_epoch = 0ULL;
         uint64_t       lru_tick      = 0ULL;
         HashedStrSlot* table         = nullptr;
     };
@@ -235,7 +305,7 @@ private:
         return true;
     }
 
-    static bool Rebuild(Entry& e, const uint8_t* keys, int32_t n, int32_t keys_cap, uint64_t session_epoch) noexcept {
+    static bool Rebuild(Entry& e, const uint8_t* keys, int32_t n, int32_t keys_cap, uint64_t mutation_epoch) noexcept {
         if (n <= 0 || n > (1 << 24)) return false;
         const uint32_t need_cap = NextPow2(static_cast<uint32_t>(n) * 2u);
         if (need_cap < static_cast<uint32_t>(n) * 2u) return false;
@@ -252,7 +322,7 @@ private:
         e.cap           = need_cap;
         e.mask          = need_cap - 1u;
         e.indexed_n     = n;
-        e.session_epoch = session_epoch;
+        e.mutation_epoch = mutation_epoch;
         SaveCanary(e, keys, n);
         for (int32_t i = 0; i < n; ++i) {
             InsertFirstOccurrence(e, keys, i);

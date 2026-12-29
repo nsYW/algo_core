@@ -2,11 +2,105 @@
 
 #include "kswi_bitset.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <cstdint>
 #include <vector>
 
 namespace eng::algo {
+
+template<uint32_t Fixed, uint32_t Dynamic>
+struct FrequentFlagIndex {
+    static_assert(Fixed <= 255 && Dynamic <= 128 && Fixed + Dynamic <= 255);
+    static constexpr uint32_t kFixedAtoms  = Fixed;
+    static constexpr uint32_t kMaxDynAtoms = Dynamic;
+    static constexpr uint32_t kHashSize    = 128u;
+    static constexpr uint32_t kHashMask    = kHashSize - 1u;
+
+    uint32_t keys[kHashSize]{};
+    uint8_t  atom_ids[kHashSize]{};
+    uint32_t count = 0u;
+
+    static constexpr uint32_t PackKey(uint8_t kind, uint16_t fid) noexcept {
+        return (static_cast<uint32_t>(kind) << 16) | static_cast<uint32_t>(fid);
+    }
+
+    static constexpr uint32_t HashKey(uint32_t key) noexcept {
+        return ((key * 2654435761u) >> 25) & kHashMask;
+    }
+
+    void Clear() noexcept {
+        std::memset(keys, 0, sizeof(keys));
+        std::memset(atom_ids, 0xFF, sizeof(atom_ids));
+        count = 0u;
+    }
+
+    uint8_t InsertKey(uint32_t key) noexcept {
+        if (count >= kMaxDynAtoms || key == 0u) return 0xFFu;
+        const uint32_t h = HashKey(key);
+        for (uint32_t p = 0u; p < kHashSize; ++p) {
+            const uint32_t slot = (h + p) & kHashMask;
+            if (keys[slot] == key) return atom_ids[slot];
+            if (keys[slot] == 0u) {
+                const uint8_t aid = static_cast<uint8_t>(kFixedAtoms + count++);
+                keys[slot] = key;
+                atom_ids[slot] = aid;
+                return aid;
+            }
+        }
+        return 0xFFu;
+    }
+
+    __forceinline uint8_t Find(uint8_t kind, uint16_t fid) const noexcept {
+        if (count == 0u || fid == 0xFFFFu || kind == 0u) return 0xFFu;
+        const uint32_t key = PackKey(kind, fid);
+        const uint32_t h = HashKey(key);
+        for (uint32_t p = 0u; p < kHashSize; ++p) {
+            const uint32_t slot = (h + p) & kHashMask;
+            const uint32_t k = keys[slot];
+            if (k == key) return atom_ids[slot];
+            if (k == 0u) return 0xFFu;
+        }
+        return 0xFFu;
+    }
+
+    void Build(std::vector<uint32_t>& raw_keys) {
+        Clear();
+        if (raw_keys.empty()) return;
+        std::sort(raw_keys.begin(), raw_keys.end());
+        struct KeyFreq {
+            uint32_t key;
+            uint32_t freq;
+        };
+        std::vector<KeyFreq> counts;
+        counts.reserve(raw_keys.size());
+        for (size_t i = 0u; i < raw_keys.size(); ) {
+            size_t j = i + 1u;
+            while (j < raw_keys.size() && raw_keys[j] == raw_keys[i]) ++j;
+            counts.push_back(KeyFreq{raw_keys[i], static_cast<uint32_t>(j - i)});
+            i = j;
+        }
+        std::sort(counts.begin(), counts.end(), [](const KeyFreq& a, const KeyFreq& b) noexcept {
+            if (a.freq != b.freq) return a.freq > b.freq;
+            return a.key < b.key;
+        });
+        const size_t lim = (counts.size() < kMaxDynAtoms) ? counts.size() : kMaxDynAtoms;
+        for (size_t i = 0u; i < lim; ++i) {
+            (void)InsertKey(counts[i].key);
+        }
+    }
+};
+
+__forceinline void PointerBloom256Indices(const void* ptr, uint32_t& b0, uint32_t& b1, uint32_t& b2) noexcept {
+    uint64_t x = reinterpret_cast<uintptr_t>(ptr) >> 4;
+    x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ULL;
+    x ^= x >> 27; x *= 0x94D049BB133111EBULL;
+    x ^= x >> 31;
+    b0 = static_cast<uint32_t>(x & 255u);
+    b1 = static_cast<uint32_t>((x >> 8) & 255u);
+    b2 = static_cast<uint32_t>((x >> 16) & 255u);
+}
 
 struct FlagHashEntry {
     uint32_t flag_id;

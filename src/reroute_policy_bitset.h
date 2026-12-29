@@ -296,13 +296,13 @@ public:
     void SetBitRelaxed(size_t entity_id, size_t bit_idx) noexcept {
         if (entity_id >= entity_cap_ || bit_idx >= kBitsPerEntity) return;
         auto& slot = words_[entity_id * WordsPerEntity + (bit_idx >> 6)];
-        slot.store(slot.load(std::memory_order_relaxed) | (1ULL << (bit_idx & 63u)), std::memory_order_relaxed);
+        slot.fetch_or(1ULL << (bit_idx & 63u), std::memory_order_relaxed);
     }
 
     void ClearBitRelaxed(size_t entity_id, size_t bit_idx) noexcept {
         if (entity_id >= entity_cap_ || bit_idx >= kBitsPerEntity) return;
         auto& slot = words_[entity_id * WordsPerEntity + (bit_idx >> 6)];
-        slot.store(slot.load(std::memory_order_relaxed) & ~(1ULL << (bit_idx & 63u)), std::memory_order_relaxed);
+        slot.fetch_and(~(1ULL << (bit_idx & 63u)), std::memory_order_relaxed);
     }
 
     void Publish() noexcept {

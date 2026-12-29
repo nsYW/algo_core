@@ -53,17 +53,20 @@ struct AltLandmarks {
         rev_nm64_.clear();
     }
 
-    static void RunLowerBoundDijkstra(int32_t node_count,
+    static bool RunLowerBoundDijkstra(int32_t node_count,
                                       int32_t src,
                                       const int32_t* off,
                                       const AltDirectedEdge* edges,
                                       int64_t* out_dist) noexcept {
+        if (!out_dist || node_count <= 0) return false;
         for (int32_t i = 0; i < node_count; ++i) {
             out_dist[i] = kInf;
         }
-        if (src < 0 || src >= node_count || !off) return;
+        if (src < 0 || src >= node_count || !off || off[0] != 0 || off[node_count] < 0 ||
+            (off[node_count] > 0 && !edges)) return false;
 
         eng::algo::FlatDaryHeap<int64_t, int32_t, 4> heap(static_cast<size_t>(node_count));
+        bool truncated = false;
         out_dist[src] = 0LL;
         heap.Push(0LL, src);
 
@@ -74,11 +77,15 @@ struct AltLandmarks {
             if (d != out_dist[u]) continue;
             const int32_t eb = off[u];
             const int32_t ee = off[u + 1];
-            if (eb < ee && !edges) continue;
+            if (eb < 0 || eb > ee || ee > off[node_count]) return false;
             for (int32_t e = eb; e < ee; ++e) {
                 const int32_t v  = edges[e].dst;
                 const int64_t w  = edges[e].weight;
-                if (w < 0LL || w >= kInf || d >= kInf - w || v < 0 || v >= node_count) continue;
+                if (w < 0LL || v < 0 || v >= node_count) return false;
+                if (w >= kInf - d) {
+                    truncated = true;
+                    continue;
+                }
                 const int64_t nd = d + w;
                 if (nd < out_dist[v]) {
                     out_dist[v] = nd;
@@ -86,6 +93,15 @@ struct AltLandmarks {
                 }
             }
         }
+        if (truncated) {
+            for (int32_t u = 0; u < node_count; ++u) {
+                if (out_dist[u] == kInf) continue;
+                for (int32_t e = off[u]; e < off[u + 1]; ++e) {
+                    if (out_dist[edges[e].dst] == kInf) return false;
+                }
+            }
+        }
+        return true;
     }
 
     int32_t Build(int32_t primary_nodes,
@@ -95,10 +111,7 @@ struct AltLandmarks {
         Clear();
         if (primary_nodes <= 0 || total_node_count < primary_nodes || !fwd_off) return 0;
         const int32_t total_edges = fwd_off[total_node_count];
-        if (total_edges < 0 || (total_edges > 0 && !fwd_edges)) return 0;
-
-        num_primary_nodes = primary_nodes;
-        total_nodes       = total_node_count;
+        if (fwd_off[0] != 0 || total_edges < 0 || (total_edges > 0 && !fwd_edges)) return 0;
 
         const size_t tn = static_cast<size_t>(total_node_count);
         const size_t pn = static_cast<size_t>(primary_nodes);
@@ -107,11 +120,11 @@ struct AltLandmarks {
         for (int32_t u = 0; u < total_node_count; ++u) {
             const int32_t eb = fwd_off[u];
             const int32_t ee = fwd_off[u + 1];
+            if (eb > ee || ee > total_edges) return 0;
             for (int32_t e = eb; e < ee; ++e) {
                 const int32_t v = fwd_edges[e].dst;
-                if (v >= 0 && v < total_node_count) {
-                    ++rev_deg[static_cast<size_t>(v)];
-                }
+                if (v < 0 || v >= total_node_count || fwd_edges[e].weight < 0LL) return 0;
+                ++rev_deg[static_cast<size_t>(v)];
             }
         }
         std::vector<int32_t> rev_off(tn + 1u, 0);
@@ -125,10 +138,8 @@ struct AltLandmarks {
             const int32_t ee = fwd_off[u + 1];
             for (int32_t e = eb; e < ee; ++e) {
                 const int32_t v = fwd_edges[e].dst;
-                if (v >= 0 && v < total_node_count) {
-                    const int32_t pos = rev_cur[static_cast<size_t>(v)]++;
-                    rev_edges[static_cast<size_t>(pos)] = AltDirectedEdge{u, fwd_edges[e].weight};
-                }
+                const int32_t pos = rev_cur[static_cast<size_t>(v)]++;
+                rev_edges[static_cast<size_t>(pos)] = AltDirectedEdge{u, fwd_edges[e].weight};
             }
         }
 
@@ -164,8 +175,11 @@ struct AltLandmarks {
 
             int64_t* const df = tmp_fwd.data();
             int64_t* const dr = tmp_rev.data();
-            RunLowerBoundDijkstra(total_node_count, cur_lm, fwd_off, fwd_edges, df);
-            RunLowerBoundDijkstra(total_node_count, cur_lm, rev_off.data(), rev_edge_ptr, dr);
+            if (!RunLowerBoundDijkstra(total_node_count, cur_lm, fwd_off, fwd_edges, df) ||
+                !RunLowerBoundDijkstra(total_node_count, cur_lm, rev_off.data(), rev_edge_ptr, dr)) {
+                Clear();
+                return 0;
+            }
 
             if (use_i32_nm_) {
                 bool overflow32 = false;
@@ -237,6 +251,8 @@ struct AltLandmarks {
                          : ((next_unreach >= 0) ? next_unreach : next_finite);
         }
 
+        num_primary_nodes = primary_nodes;
+        total_nodes       = total_node_count;
         num_landmarks = built_k;
         active_stride_ = (static_cast<uint32_t>(built_k) + 3u) & ~3u;
         valid         = (built_k > 0);

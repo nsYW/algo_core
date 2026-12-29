@@ -24,8 +24,17 @@ struct CsrGraph {
     uint32_t         num_nodes = 0u;
     uint32_t         num_edges = 0u;
 
-    [[nodiscard]] __forceinline bool Valid() const noexcept {
-        return offsets != nullptr && (num_edges == 0u || edges != nullptr);
+    [[nodiscard]] __forceinline bool HasValidBounds() const noexcept {
+        return offsets != nullptr && (num_edges == 0u || edges != nullptr) &&
+               offsets[0] == 0u && offsets[num_nodes] == num_edges;
+    }
+
+    [[nodiscard]] bool Valid() const noexcept {
+        if (!HasValidBounds()) return false;
+        for (uint32_t u = 0; u < num_nodes; ++u) {
+            if (offsets[u] > offsets[u + 1u]) return false;
+        }
+        return true;
     }
 };
 
@@ -152,7 +161,7 @@ struct CsrDijkstraScratch {
     }
 
     [[nodiscard]] __forceinline bool Reached(uint32_t node) const noexcept {
-        return node < seen_epoch.size() && seen_epoch[node] == epoch;
+        return epoch != 0u && node < seen_epoch.size() && seen_epoch[node] == epoch;
     }
 
     [[nodiscard]] __forceinline int64_t Dist(uint32_t node) const noexcept {
@@ -171,7 +180,12 @@ inline bool RunCsrDijkstraFrom(const CsrGraph& g,
                                CsrDijkstraScratch& s,
                                bool only_targets_gt_src = false,
                                uint32_t* out_epoch = nullptr) noexcept {
-    if (!g.Valid() || src >= g.num_nodes) return false;
+    const auto fail = [&]() noexcept {
+        s.NextEpoch();
+        if (out_epoch) *out_epoch = 0u;
+        return false;
+    };
+    if (src >= g.num_nodes || !g.HasValidBounds()) return fail();
 
     s.EnsureCapacity(g.num_nodes);
     const uint32_t ep = s.NextEpoch();
@@ -213,17 +227,14 @@ inline bool RunCsrDijkstraFrom(const CsrGraph& g,
 
         const uint32_t e_beg  = csr_off[u];
         const uint32_t e_end  = csr_off[u + 1u];
+        if (e_beg > e_end || e_end > g.num_edges) return fail();
         const int64_t  u_dist = top.dist;
         const uint32_t nh     = top.hops + 1u;
 
         for (uint32_t e = e_beg; e < e_end; ++e) {
             const int64_t w = csr_edges[e].w;
-            if (w < 0LL) {
-                s.NextEpoch();
-                return false;
-            }
             const uint32_t v = csr_edges[e].to;
-            if (v >= num_nodes) continue;
+            if (w < 0LL || v >= num_nodes) return fail();
             if (w > (std::numeric_limits<int64_t>::max)() - u_dist) continue;
             const int64_t nd = u_dist + w;
             if (seen[v] != ep) {

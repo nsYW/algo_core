@@ -1,4 +1,5 @@
 #pragma once
+#include "algo_bit_ops.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -8,12 +9,7 @@
 namespace eng::algo {
 
 __forceinline uint64_t RapidMix(uint64_t x) noexcept {
-    x ^= x >> 33;
-    x *= 0xFF51AFD7ED558CCDULL;
-    x ^= x >> 33;
-    x *= 0xC4CEB9FE1A85EC53ULL;
-    x ^= x >> 33;
-    return x;
+    return bits::MixHash64(x);
 }
 
 __forceinline uint64_t HashStringView64(const char* s, size_t len) noexcept {

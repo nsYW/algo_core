@@ -180,4 +180,115 @@ ALGO_CORE_FORCEINLINE void FindDualInt32KeySimd(const int32_t* keys,
     out_idx_b = ib;
 }
 
+ALGO_CORE_FORCEINLINE uint8_t FindUint16KeySse2(const uint16_t* arr, int32_t count, uint16_t target) noexcept {
+    if (!arr || count <= 0) return 0u;
+    const __m128i vtarget = _mm_set1_epi16(static_cast<short>(target));
+    int32_t i = 0;
+    for (; i <= count - 8; i += 8) {
+        const __m128i v   = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i));
+        const __m128i cmp = _mm_cmpeq_epi16(v, vtarget);
+        if (_mm_movemask_epi8(cmp) != 0) {
+            return 1u;
+        }
+    }
+    for (; i < count; ++i) {
+        if (arr[i] == target) return 1u;
+    }
+    return 0u;
+}
+
+ALGO_CORE_FORCEINLINE int32_t FindPtrIndexSse2(const void* const* arr, int32_t count, const void* target) noexcept {
+    if (!arr || count <= 0) return -1;
+    const __m128i vt = _mm_set1_epi64x(static_cast<long long>(reinterpret_cast<uintptr_t>(target)));
+    int32_t i = 0;
+    for (; i <= count - 8; i += 8) {
+        const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i));
+        const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i + 2));
+        const __m128i v2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i + 4));
+        const __m128i v3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i + 6));
+        const int m0 = _mm_movemask_epi8(_mm_cmpeq_epi32(v0, vt));
+        if ((m0 & 0x00FF) == 0x00FF) return i;
+        if ((m0 & 0xFF00) == 0xFF00) return i + 1;
+        const int m1 = _mm_movemask_epi8(_mm_cmpeq_epi32(v1, vt));
+        if ((m1 & 0x00FF) == 0x00FF) return i + 2;
+        if ((m1 & 0xFF00) == 0xFF00) return i + 3;
+        const int m2 = _mm_movemask_epi8(_mm_cmpeq_epi32(v2, vt));
+        if ((m2 & 0x00FF) == 0x00FF) return i + 4;
+        if ((m2 & 0xFF00) == 0xFF00) return i + 5;
+        const int m3 = _mm_movemask_epi8(_mm_cmpeq_epi32(v3, vt));
+        if ((m3 & 0x00FF) == 0x00FF) return i + 6;
+        if ((m3 & 0xFF00) == 0xFF00) return i + 7;
+    }
+    for (; i < count; ++i) {
+        if (arr[i] == target) return i;
+    }
+    return -1;
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE int32_t FindUint64KeySse2(const uint64_t* arr, int32_t count, uint64_t target) noexcept {
+    if (!arr || count <= 0) return -1;
+    const uint32_t lo = static_cast<uint32_t>(target);
+    const uint32_t hi = static_cast<uint32_t>(target >> 32u);
+    const __m128i v_tgt = _mm_set_epi32(
+        static_cast<int>(hi), static_cast<int>(lo),
+        static_cast<int>(hi), static_cast<int>(lo));
+
+    int32_t i = 0;
+    for (; i <= count - 4; i += 4) {
+        const __m128i v0  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i));
+        const __m128i v1  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i + 2));
+        const __m128i eq0 = _mm_cmpeq_epi32(v0, v_tgt);
+        const __m128i eq1 = _mm_cmpeq_epi32(v1, v_tgt);
+        const int m0 = _mm_movemask_ps(_mm_castsi128_ps(eq0));
+        const int m1 = _mm_movemask_ps(_mm_castsi128_ps(eq1));
+        if ((m0 | m1) != 0) {
+            const int hit0 = m0 & (m0 >> 1) & 0x05;
+            const int hit1 = m1 & (m1 >> 1) & 0x05;
+            if ((hit0 | hit1) != 0) [[unlikely]] {
+                if (hit0 & 0x01) return i;
+                if (hit0 & 0x04) return i + 1;
+                if (hit1 & 0x01) return i + 2;
+                return i + 3;
+            }
+        }
+    }
+    for (; i <= count - 2; i += 2) {
+        const __m128i v  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i));
+        const __m128i eq = _mm_cmpeq_epi32(v, v_tgt);
+        const int m = _mm_movemask_ps(_mm_castsi128_ps(eq));
+        if ((m & 0x03) == 0x03) return i;
+        if ((m & 0x0C) == 0x0C) return i + 1;
+    }
+    if (i < count && arr[i] == target) return i;
+    return -1;
+}
+
+template <uint8_t Threshold>
+[[nodiscard]] inline int32_t ScanUint8GeSse2(const uint8_t* data, int32_t len,
+                                             uint32_t* out_idx, int32_t out_cap) noexcept {
+    int32_t out_n = 0;
+    int32_t i = 0;
+    const __m128i threshold = _mm_set1_epi8(static_cast<char>(Threshold));
+    for (; len - i >= 16; i += 16) {
+        const __m128i v   = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
+        const __m128i mx  = _mm_max_epu8(v, threshold);
+        const __m128i eq  = _mm_cmpeq_epi8(mx, v);
+        uint32_t mask = static_cast<uint32_t>(_mm_movemask_epi8(eq));
+        while (mask != 0u) {
+            unsigned long b = 0;
+            key_scan_detail::ScanForward(&b, mask);
+            mask &= (mask - 1u);
+            if (out_n < out_cap) out_idx[out_n] = static_cast<uint32_t>(i + static_cast<int32_t>(b));
+            ++out_n;
+        }
+    }
+    for (; i < len; ++i) {
+        if (data[i] >= Threshold) {
+            if (out_n < out_cap) out_idx[out_n] = static_cast<uint32_t>(i);
+            ++out_n;
+        }
+    }
+    return out_n;
+}
+
 } // namespace eng::algo

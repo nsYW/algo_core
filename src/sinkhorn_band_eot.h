@@ -72,7 +72,7 @@ public:
         const Config& cfg = {}) noexcept {
         if (row_count == 0u || action_count == 0u) return;
         if (slot_base > shadow_price_q16_.size() || action_count > shadow_price_q16_.size() - slot_base) return;
-        if (row_off.size() < row_count + 1u) return;
+        if (row_count >= row_off.size()) return;
         if (elig_count.size() < action_count || q_min_q16.size() < action_count ||
             q_max_q16.size() < action_count || out_work_psi_q16.size() < action_count) {
             return;
@@ -258,12 +258,13 @@ public:
                     break;
                 }
             }
+            const int64_t shift_min = -static_cast<int64_t>(psi_cap) - out_work_psi_q16[gauge_order_[elig_len - 1u]];
+            const int64_t shift_max =  static_cast<int64_t>(psi_cap) - out_work_psi_q16[gauge_order_[0]];
+            c_star = static_cast<int32_t>(std::clamp<int64_t>(c_star, shift_min, shift_max));
             if (c_star != 0) {
                 for (size_t idx = 0u; idx < elig_len; ++idx) {
                     const size_t k = gauge_order_[idx];
-                    const int64_t shifted = static_cast<int64_t>(out_work_psi_q16[k]) + static_cast<int64_t>(c_star);
-                    out_work_psi_q16[k] = static_cast<int32_t>(
-                        std::clamp(shifted, static_cast<int64_t>(-psi_cap), static_cast<int64_t>(psi_cap)));
+                    out_work_psi_q16[k] += c_star;
                 }
             }
         }

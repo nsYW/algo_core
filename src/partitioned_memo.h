@@ -1,4 +1,5 @@
 #pragma once
+#include "algo_bit_ops.h"
 
 #include "seqlock_ring.h"
 
@@ -9,16 +10,6 @@
 #include <cstring>
 #include <thread>
 #include <type_traits>
-
-#ifndef ALGO_CORE_FORCEINLINE
-#if defined(_MSC_VER)
-#define ALGO_CORE_FORCEINLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-#define ALGO_CORE_FORCEINLINE inline __attribute__((always_inline))
-#else
-#define ALGO_CORE_FORCEINLINE inline
-#endif
-#endif
 
 namespace algo {
 

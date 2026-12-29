@@ -1,4 +1,5 @@
 #pragma once
+#include "algo_bit_ops.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,108 @@
 #include <vector>
 
 namespace eng::algo {
+
+template<class Entry, auto Higher, typename Index = size_t>
+struct RightTieBinaryHeap {
+    static ALGO_CORE_FORCEINLINE void SiftUpSwap(Entry* data, Index pos) noexcept {
+        while (pos > 0) {
+            const Index parent = (pos - 1) >> 1;
+            if (Higher(data[parent], data[pos])) break;
+            const Entry tmp = data[parent];
+            data[parent] = data[pos];
+            data[pos] = tmp;
+            pos = parent;
+        }
+    }
+
+    static ALGO_CORE_FORCEINLINE void PushSwap(std::vector<Entry>& h, Entry item) {
+        const Index pos = static_cast<Index>(h.size());
+        h.push_back(std::move(item));
+        SiftUpSwap(h.data(), pos);
+    }
+
+    static ALGO_CORE_FORCEINLINE void PushHole(std::vector<Entry>& h, const Entry& item) {
+        Index pos = static_cast<Index>(h.size());
+        h.push_back(item);
+        Entry* const data = h.data();
+        while (pos > 0) {
+            const Index parent = (pos - 1) >> 1;
+            if (Higher(data[parent], item)) break;
+            data[pos] = data[parent];
+            pos = parent;
+        }
+        data[pos] = item;
+    }
+
+private:
+    template<bool Swap>
+    static ALGO_CORE_FORCEINLINE void Promote(Entry* data, Index pos, Index child) noexcept {
+        if constexpr (Swap) {
+            const Entry tmp = data[pos];
+            data[pos] = data[child];
+            data[child] = tmp;
+        } else {
+            data[pos] = data[child];
+        }
+    }
+
+    template<bool Swap>
+    static ALGO_CORE_FORCEINLINE void SiftDown(Entry* data, Index size, const Entry& tail) noexcept {
+        Index pos = 0;
+        for (;;) {
+            const Index left = (pos << 1) + 1;
+            if (left >= size) break;
+            const Index right = left + 1;
+            const Entry& current = Swap ? data[pos] : tail;
+            if (right < size) {
+                if (Higher(current, data[left]) && Higher(current, data[right])) break;
+                const Index best = Higher(data[left], data[right]) ? left : right;
+                Promote<Swap>(data, pos, best);
+                pos = best;
+            } else {
+                if (!Higher(current, data[left])) {
+                    Promote<Swap>(data, pos, left);
+                    pos = left;
+                }
+                break;
+            }
+        }
+        if constexpr (!Swap) data[pos] = tail;
+    }
+
+public:
+    static ALGO_CORE_FORCEINLINE void SiftDownHole(Entry* data, Index size, const Entry& tail) noexcept {
+        SiftDown<false>(data, size, tail);
+    }
+
+    [[nodiscard]] static ALGO_CORE_FORCEINLINE Entry PopSwap(std::vector<Entry>& h) noexcept {
+        Entry* const data = h.data();
+        const Entry top = data[0];
+        const Index last = static_cast<Index>(h.size()) - 1;
+        if (last <= 0) {
+            h.clear();
+            return top;
+        }
+        data[0] = data[last];
+        h.pop_back();
+        SiftDown<true>(data, last, data[0]);
+        return top;
+    }
+
+    [[nodiscard]] static ALGO_CORE_FORCEINLINE Entry PopHole(std::vector<Entry>& h) noexcept {
+        Entry* const data = h.data();
+        const Entry top = data[0];
+        const Index last = static_cast<Index>(h.size()) - 1;
+        if (last == 0) {
+            h.pop_back();
+            return top;
+        }
+        const Entry tail = data[last];
+        h.pop_back();
+        SiftDownHole(data, last, tail);
+        return top;
+    }
+};
 
 template <typename KeyT, typename ValT, size_t D = 4>
 class FlatDaryHeap {

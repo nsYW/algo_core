@@ -1,4 +1,5 @@
 #pragma once
+#include "algo_bit_ops.h"
 
 #include <bit>
 #include <cstddef>
@@ -8,16 +9,6 @@
 
 #if defined(_M_X64) || defined(_M_IX86) || defined(__SSE__)
 #include <xmmintrin.h>
-#endif
-
-#ifndef ALGO_CORE_FORCEINLINE
-#if defined(_MSC_VER)
-#define ALGO_CORE_FORCEINLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-#define ALGO_CORE_FORCEINLINE inline __attribute__((always_inline))
-#else
-#define ALGO_CORE_FORCEINLINE inline
-#endif
 #endif
 
 namespace algo {
@@ -250,6 +241,51 @@ public:
 }
 
 namespace eng::algo {
+template <uint32_t Slots>
+class RecursivePairMemo {
+    static_assert(Slots >= 2 && (Slots & (Slots - 1)) == 0);
+    struct Entry {
+        uint64_t a, b;
+        uint32_t gen;
+        uint8_t result;
+    };
+    uint32_t local_gen_ = 1u;
+    uint32_t depth_ = 0u;
+    Entry slots_[Slots]{};
+
+public:
+    template<class Compute>
+    ALGO_CORE_FORCEINLINE uint8_t Lookup(uint64_t a, uint64_t b, bool stable,
+                                        uint32_t epoch, Compute compute) {
+        uint32_t tag;
+        if (!stable) {
+            if (!depth_) {
+                local_gen_ = (local_gen_ + 1u) & 0x7FFFFFFFu;
+                if (!local_gen_) {
+                    std::memset(slots_, 0, sizeof(slots_));
+                    local_gen_ = 1u;
+                }
+            }
+            tag = 0x80000000u | local_gen_;
+        } else {
+            tag = epoch & 0x7FFFFFFFu;
+            if (!tag) tag = 1u;
+        }
+        const auto h = static_cast<uint32_t>(((a >> 5u) * 0x9E3779B97F4A7C15ULL) ^
+                                             ((b >> 4u) * 0xBF58476D1CE4E5B9ULL));
+        Entry& first = slots_[h & (Slots - 1u)];
+        if (first.gen == tag && first.a == a && first.b == b) return first.result;
+        Entry& next = slots_[(h + 1u) & (Slots - 1u)];
+        if (next.gen == tag && next.a == a && next.b == b) return next.result;
+        if (!stable) ++depth_;
+        const uint8_t r = compute();
+        if (!stable) --depth_;
+        Entry& dst = first.gen != tag ? first : next;
+        dst.a = a; dst.b = b; dst.result = r; dst.gen = tag;
+        return r;
+    }
+};
+
 using ::algo::TlsArrayIdCache;
 using ::algo::TlsTwoWayMemo;
 }

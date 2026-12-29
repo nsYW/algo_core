@@ -9,7 +9,68 @@
 #include <intrin.h>
 #endif
 
+#ifndef ALGO_CORE_FORCEINLINE
+#if defined(_MSC_VER)
+#define ALGO_CORE_FORCEINLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define ALGO_CORE_FORCEINLINE inline __attribute__((always_inline))
+#else
+#define ALGO_CORE_FORCEINLINE inline
+#endif
+#endif
+
 namespace eng::algo::bits {
+
+ALGO_CORE_FORCEINLINE uint64_t MixHash64(uint64_t x) noexcept {
+    x ^= x >> 33u;
+    x *= 0xFF51AFD7ED558CCDULL;
+    x ^= x >> 33u;
+    x *= 0xC4CEB9FE1A85EC53ULL;
+    x ^= x >> 33u;
+    return x;
+}
+
+[[nodiscard]] constexpr uint64_t Mix64(uint64_t x) noexcept {
+    x ^= x >> 30u;
+    x *= 0xBF58476D1CE4E5B9ULL;
+    x ^= x >> 27u;
+    x *= 0x94D049BB133111EBULL;
+    x ^= x >> 31u;
+    return x;
+}
+
+ALGO_CORE_FORCEINLINE uint64_t SplitMix64(uint64_t x) noexcept {
+    return Mix64(x + 0x9E3779B97F4A7C15ULL);
+}
+
+ALGO_CORE_FORCEINLINE uint32_t Fnv1a32U32(uint32_t h, uint32_t v) noexcept {
+    h = (h ^ (v & 0xFFu)) * 0x01000193u;
+    h = (h ^ ((v >> 8u) & 0xFFu)) * 0x01000193u;
+    h = (h ^ ((v >> 16u) & 0xFFu)) * 0x01000193u;
+    h = (h ^ (v >> 24u)) * 0x01000193u;
+    return h;
+}
+
+ALGO_CORE_FORCEINLINE uint32_t Fnv1a32U32(uint32_t v) noexcept {
+    return Fnv1a32U32(0x811C9DC5u, v);
+}
+
+ALGO_CORE_FORCEINLINE uint32_t Fnv1a32U64(uint32_t h, uint64_t v) noexcept {
+    h = (h ^ static_cast<uint32_t>(v & 0xFFu)) * 0x01000193u;
+    h = (h ^ static_cast<uint32_t>((v >> 8u) & 0xFFu)) * 0x01000193u;
+    h = (h ^ static_cast<uint32_t>((v >> 16u) & 0xFFu)) * 0x01000193u;
+    h = (h ^ static_cast<uint32_t>((v >> 24u) & 0xFFu)) * 0x01000193u;
+    h = (h ^ static_cast<uint32_t>((v >> 32u) & 0xFFu)) * 0x01000193u;
+    h = (h ^ static_cast<uint32_t>((v >> 40u) & 0xFFu)) * 0x01000193u;
+    h = (h ^ static_cast<uint32_t>((v >> 48u) & 0xFFu)) * 0x01000193u;
+    h = (h ^ static_cast<uint32_t>((v >> 56u) & 0xFFu)) * 0x01000193u;
+    return h;
+}
+
+ALGO_CORE_FORCEINLINE uint32_t Fnv1a32U64(uint64_t v) noexcept {
+    return Fnv1a32U64(0x811C9DC5u, v);
+}
+
 [[nodiscard]] inline uint32_t Ctz64(uint64_t x) noexcept {
     if (x == 0ULL) return 64u;
 #if defined(_MSC_VER) && defined(_M_X64)
@@ -49,15 +110,6 @@ namespace eng::algo::bits {
     const uint64_t mid  = (p0 >> 32) + static_cast<uint32_t>(p1) + static_cast<uint32_t>(p2);
     return p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
 #endif
-}
-
-[[nodiscard]] constexpr uint64_t Mix64(uint64_t x) noexcept {
-    x ^= x >> 30u;
-    x *= 0xBF58476D1CE4E5B9ULL;
-    x ^= x >> 27u;
-    x *= 0x94D049BB133111EBULL;
-    x ^= x >> 31u;
-    return x;
 }
 
 constexpr void MulU64Full(uint64_t a, uint64_t b, uint64_t& out_lo, uint64_t& out_hi) noexcept {

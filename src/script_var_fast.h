@@ -1,6 +1,7 @@
 #pragma once
 
 #include "robin_hood_flat.h"
+#include "algo_bit_ops.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,61 @@
 #include <emmintrin.h>
 
 namespace algo {
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE bool PtrSetInsert(uintptr_t* tbl, uint32_t cap, uintptr_t key, uint32_t& cnt) noexcept {
+    if (!key) return true;
+    const uint32_t mask = cap - 1u;
+    uint32_t idx = static_cast<uint32_t>((key * 0x9E3779B97F4A7C15ULL) >> 52) & mask;
+    for (uint32_t p = 0; p < cap; ++p) {
+        const uint32_t s = (idx + p) & mask;
+        if (tbl[s] == key) return true;
+        if (tbl[s] == 0u) {
+            if (cnt * 4u >= cap * 3u) return false;
+            tbl[s] = key;
+            ++cnt;
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE bool PtrSetContains(const uintptr_t* tbl, uint32_t cap, uintptr_t key) noexcept {
+    if (!key) return false;
+    const uint32_t mask = cap - 1u;
+    uint32_t idx = static_cast<uint32_t>((key * 0x9E3779B97F4A7C15ULL) >> 52) & mask;
+    for (uint32_t p = 0; p < cap; ++p) {
+        const uintptr_t v = tbl[(idx + p) & mask];
+        if (v == key) return true;
+        if (v == 0u) return false;
+    }
+    return false;
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE uint64_t RapidMixVar(uint64_t a, uint64_t b) noexcept {
+    uint64_t lo, hi;
+    ::eng::algo::bits::MulU64Full(a, b, lo, hi);
+    return lo ^ hi;
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE uint64_t HashVarSlice64(const char* s, size_t len) noexcept {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(s);
+    size_t rem = len;
+    uint64_t h = 0x2D358DCCAA6C78A5ULL ^ (static_cast<uint64_t>(len) * 0x8BB84B93962EACC9ULL);
+    while (rem >= 8u) {
+        uint64_t w = 0;
+        std::memcpy(&w, p, 8);
+        h = RapidMixVar(h ^ w, 0xE7037ED1A0B428DBULL);
+        p += 8;
+        rem -= 8;
+    }
+    if (rem > 0) {
+        uint64_t tail = 0;
+        for (size_t i = 0; i < rem; ++i) tail |= static_cast<uint64_t>(p[i]) << (i * 8);
+        h = RapidMixVar(h ^ tail, 0xA0761D6478BD642FULL);
+    }
+    h = RapidMixVar(h ^ len, 0x8BB84B93962EACC9ULL);
+    return h ? h : 1ULL;
+}
 
 [[nodiscard]] ALGO_CORE_FORCEINLINE size_t FormatInt32Decimal(char* dst, int32_t val) noexcept {
     char tmp[16];

@@ -1,18 +1,9 @@
 #pragma once
+#include "algo_bit_ops.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-
-#ifndef ALGO_CORE_FORCEINLINE
-#if defined(_MSC_VER)
-#define ALGO_CORE_FORCEINLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-#define ALGO_CORE_FORCEINLINE inline __attribute__((always_inline))
-#else
-#define ALGO_CORE_FORCEINLINE inline
-#endif
-#endif
 
 namespace algo {
 
@@ -137,6 +128,117 @@ static_assert(alignof(PdxStringView) == 8u);
     return PdxStringView{p, static_cast<uint64_t>(len)};
 }
 
+[[nodiscard]] ALGO_CORE_FORCEINLINE uint32_t Hash61Exact(const char* p) noexcept {
+    uint32_t h = 0u;
+    for (;;) {
+        const uint8_t c = static_cast<uint8_t>(*p++);
+        if (!c) return h;
+        h = (h + static_cast<uint32_t>(static_cast<int8_t>(c))) * 61u;
+    }
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE bool PdxSsoEquals(
+    const uint8_t* s, const char* key, uint64_t length) noexcept {
+    uint64_t length_in_slot;
+    std::memcpy(&length_in_slot, s + 0x10, sizeof(length_in_slot));
+    if (length_in_slot != length) return false;
+    if (!length) return true;
+    size_t ignored;
+    const char* stored = ResolvePdxSsoPtr(s, ignored);
+    return SwarStrEq(key, stored, static_cast<size_t>(length));
+}
+
+class Hash61Cache {
+    static constexpr uint32_t kStrHashCacheSlots  = 64u;
+    static constexpr uint32_t kStrHashCacheMask   = kStrHashCacheSlots - 1u;
+    static constexpr size_t   kStrHashCacheMaxKey = 48u;
+
+    struct alignas(64) StrHashCacheEntry {
+        uint32_t key_len_plus1;
+        uint32_t hash61;
+        uint32_t sample0;
+        uint32_t sample1;
+        char     key_copy[kStrHashCacheMaxKey];
+    };
+    static_assert(sizeof(StrHashCacheEntry) == 64u);
+    StrHashCacheEntry slots_[kStrHashCacheSlots]{};
+
+public:
+    template<class OnHit>
+    [[nodiscard]] ALGO_CORE_FORCEINLINE uint32_t Get(
+        const char* kptr, uint64_t key_len, OnHit&& on_hit) noexcept {
+        uint32_t h = 0u;
+        if (key_len <= kStrHashCacheMaxKey) {
+            uint32_t sample0 = 0u;
+            uint32_t sample1 = 0u;
+            if (key_len >= 8ULL) {
+                std::memcpy(&sample0, kptr, 4u);
+                std::memcpy(&sample1, kptr + key_len - 4u, 4u);
+            } else if (key_len >= 4ULL) {
+                std::memcpy(&sample0, kptr, 4u);
+                sample1 = static_cast<uint32_t>(static_cast<uint8_t>(kptr[key_len - 1u]));
+            } else if (key_len > 0ULL) {
+                sample0 = static_cast<uint32_t>(static_cast<uint8_t>(kptr[0]));
+                sample1 = static_cast<uint32_t>(static_cast<uint8_t>(kptr[key_len - 1u]));
+            }
+            const uint64_t mix =
+                (key_len * 0x9E3779B97F4A7C15ULL) ^
+                (static_cast<uint64_t>(sample0) | (static_cast<uint64_t>(sample1) << 32u));
+            const uint32_t slot_idx =
+                static_cast<uint32_t>((mix * 0x9E3779B97F4A7C15ULL) >> 58u) & kStrHashCacheMask;
+
+            StrHashCacheEntry& e = slots_[slot_idx];
+            const uint32_t len_tag = static_cast<uint32_t>(key_len) + 1u;
+            if (e.key_len_plus1 == len_tag &&
+                e.sample0 == sample0 &&
+                e.sample1 == sample1 &&
+                SwarStrEq(kptr, e.key_copy, static_cast<size_t>(key_len))) {
+                h = e.hash61;
+                on_hit();
+            } else {
+                h = Hash61Exact(kptr);
+                e.key_len_plus1 = len_tag;
+                e.hash61        = h;
+                e.sample0       = sample0;
+                e.sample1       = sample1;
+                if (key_len > 0ULL) {
+                    std::memcpy(e.key_copy, kptr, static_cast<size_t>(key_len));
+                }
+            }
+        } else {
+            h = Hash61Exact(kptr);
+        }
+        return h;
+    }
+};
+static_assert(sizeof(Hash61Cache) == 64u * 64u);
+
+template<size_t NextOffset, size_t KeyOffset>
+[[nodiscard]] ALGO_CORE_FORCEINLINE uint8_t* FindChainedSsoByHash(
+    const uint8_t* const* buckets, uint32_t cap, uint32_t hash, const PdxStringView& key) noexcept {
+    const uint32_t bidx = ((cap & (cap - 1u)) == 0u) ? (hash & (cap - 1u)) : (hash % cap);
+    const uint8_t* node = buckets[bidx];
+    while (node) {
+        uint8_t* const val = *reinterpret_cast<uint8_t* const*>(node);
+        if (PdxSsoEquals(val + KeyOffset, key.ptr, key.len)) return val;
+        node = *reinterpret_cast<const uint8_t* const*>(node + NextOffset);
+    }
+    return nullptr;
+}
+
+template<size_t Stride, size_t PslOffset, size_t KeyOffset>
+[[nodiscard]] ALGO_CORE_FORCEINLINE uint8_t* RobinHoodProbeSso(
+    uint8_t* buckets, int32_t mask, uint32_t hash, const char* key, uint64_t length) noexcept {
+    static_assert(Stride >= 32u && PslOffset < Stride && KeyOffset <= Stride - 32u);
+    if (!buckets || mask < 0) return nullptr;
+    const size_t index = hash & static_cast<uint32_t>(mask);
+    uint8_t* b = buckets + index * Stride;
+    for (uint32_t psl = 1; psl <= b[PslOffset] && b[PslOffset] != 0xFFu; ++psl, b += Stride) {
+        if (PdxSsoEquals(b + KeyOffset, key, length)) return b;
+    }
+    return nullptr;
+}
+
 // Clausewitz Pair64 map ABI: hdr [+0x08] buckets, [+0x14] mask; slot [+0x04] psl, [+0x08] key, [+0x10] val.
 [[nodiscard]] constexpr uint64_t PackPair64(uint32_t k0, uint32_t k1) noexcept {
     return static_cast<uint64_t>(k0) | (static_cast<uint64_t>(k1) << 32);
@@ -186,6 +288,11 @@ static_assert(alignof(PdxStringView) == 8u);
 
 namespace eng::algo {
 using ::algo::Fnv1a32;
+using ::algo::Hash61Exact;
+using ::algo::Hash61Cache;
+using ::algo::FindChainedSsoByHash;
+using ::algo::PdxSsoEquals;
+using ::algo::RobinHoodProbeSso;
 using ::algo::SwarStrEq;
 using ::algo::PdxStringView;
 using ::algo::ResolvePdxSsoPtr;

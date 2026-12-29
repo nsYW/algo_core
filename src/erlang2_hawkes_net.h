@@ -65,6 +65,24 @@ public:
         rules_.assign(rules.begin(), rules.end());
     }
 
+    [[nodiscard]] bool TrySetRulesWithDestinationMix(std::span<const HawkesExcitationRule> rules) {
+        auto next_mix = omega_q16_;
+        std::array<bool, NumMotifs> assigned{};
+        for (const auto& r : rules) {
+            if (r.weight_q16 <= 0) continue;
+            if (r.src_motif >= NumMotifs || r.dst_motif >= NumMotifs ||
+                r.delay_mix_q16 < 0 || r.delay_mix_q16 > q16::kOne) return false;
+            const size_t dst = r.dst_motif;
+            if (assigned[dst] && next_mix[dst] != r.delay_mix_q16) return false;
+            assigned[dst] = true;
+            next_mix[dst] = r.delay_mix_q16;
+        }
+        std::vector<HawkesExcitationRule> next_rules(rules.begin(), rules.end());
+        rules_.swap(next_rules);
+        omega_q16_ = next_mix;
+        return true;
+    }
+
     [[nodiscard]] size_t ActiveEntityCount() const noexcept {
         return slot_entity_id_.size();
     }

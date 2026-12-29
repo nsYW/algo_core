@@ -37,6 +37,27 @@ __forceinline bool SimdScanU16Array(const uint16_t* beg, const uint16_t* end, ui
     return (beg[0] == value) | (beg[1] == value) | (end[-1] == value);
 }
 
+__forceinline bool SimdScanU64Flat(const uintptr_t* arr, uint32_t cnt, uintptr_t needle) noexcept {
+    const __m128i vneedle = _mm_set1_epi64x(static_cast<long long>(needle));
+    uint32_t i = 0u;
+    for (; i + 4u <= cnt; i += 4u) {
+        const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i));
+        const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(arr + i + 2u));
+        const __m128i eq0 = _mm_cmpeq_epi32(v0, vneedle);
+        const __m128i eq1 = _mm_cmpeq_epi32(v1, vneedle);
+        const int m0 = _mm_movemask_ps(_mm_castsi128_ps(eq0));
+        const int m1 = _mm_movemask_ps(_mm_castsi128_ps(eq1));
+        if (((m0 & 0x3) == 0x3) || ((m0 & 0xC) == 0xC) ||
+            ((m1 & 0x3) == 0x3) || ((m1 & 0xC) == 0xC)) {
+            return true;
+        }
+    }
+    for (; i < cnt; ++i) {
+        if (arr[i] == needle) return true;
+    }
+    return false;
+}
+
 bool BitsetHasAll256Avx2(const uint64_t state4[4], const uint64_t req4[4]);
 bool BitsetHasAll256Scalar(const uint64_t state4[4], const uint64_t req4[4]);
 
@@ -53,6 +74,16 @@ uint32_t QueryBitset256SoaBatchScalar(const uint64_t state4[4],
 
 int32_t FindPairI32KeyAvx2(const int32_t* pairs, int32_t count, int32_t needle);
 int32_t FindPairI32KeyScalar(const int32_t* pairs, int32_t count, int32_t needle);
+
+__forceinline int32_t FindPairI32KeyFast(const int32_t* pairs, int32_t count, int32_t needle, bool has_avx2) {
+    if (count <= 8 || !has_avx2) {
+        for (int32_t i = 0; i < count; ++i) {
+            if (pairs[static_cast<size_t>(i) * 2u] == needle) return i;
+        }
+        return -1;
+    }
+    return FindPairI32KeyAvx2(pairs, count, needle);
+}
 
 int32_t FindStride16U32KeyAvx2(const void* records, int32_t count, uint32_t needle);
 int32_t FindStride16U32KeyScalar(const void* records, int32_t count, uint32_t needle);

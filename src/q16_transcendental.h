@@ -352,7 +352,7 @@ namespace detail {
     int32_t min_q16 = 6554,
     int32_t max_q16 = 524288) noexcept {
     if (min_q16 > max_q16) min_q16 = max_q16;
-    if (base_q16 <= 1) return min_q16;
+    if (base_q16 <= 0) return min_q16;
     if (exp_q16 == 0) return std::clamp(kOne, min_q16, max_q16);
     const int64_t ln_b_q30 = LnU64Q30(static_cast<uint64_t>(base_q16)) - kSixteenLn2Q30;
     const int64_t sign_e = (exp_q16 < 0) ? -1LL : 1LL;

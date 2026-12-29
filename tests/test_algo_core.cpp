@@ -1,5 +1,22 @@
+#include "var_simd_avx2.h"
+#include "duplicate_key_index.h"
+#include "flag_container_index.h"
+#include "partitioned_memo.h"
+#include "reachability_matrix.h"
+#include "robin_hood_flat.h"
+#include "script_var_fast.h"
+#include "tls_verified_cache.h"
+#include "alt_landmark_astar.h"
+#include "csr_dijkstra.h"
 #include "deqm_market.h"
 #include "erlang2_hawkes_net.h"
+#include "exact_fixed_math.h"
+#include "flat_dary_heap.h"
+#include "int_key_index.h"
+#include "algo_bit_ops.h"
+#include "fixed_point.h"
+#include "grid_sdf_cache.h"
+#include "hashed_str_index.h"
 #include "hopf_graph_field.h"
 #include "iwcoj_reljoin.h"
 #include "msvc_umap_mirror.h"
@@ -9,6 +26,7 @@
 #include "sinkhorn_band_eot.h"
 #include "spherical_niche_tracker.h"
 
+#include <barrier>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +45,101 @@ static int g_failures = 0;
             ++g_failures;                                                     \
         }                                                                     \
     } while (0)
+
+static void TestInt32SearchBoundaries() {
+    int32_t values[80]{};
+    for (int n = 0; n <= 64; ++n) {
+        for (int offset = 0; offset < 4; ++offset) {
+            auto* data = values + offset;
+            for (int pos = 0; pos <= n; ++pos) {
+                std::fill_n(data, n + 8, 17);
+                data[pos] = INT32_MIN;
+                data[n] = INT32_MIN;
+                CHECK(algo::SimdFindInt32_SSE2(data, n, INT32_MIN) == (pos < n ? pos : -1), "SSE2 first hit and tail");
+                CHECK(algo::SimdAnyOf3Int32_SSE2(data, n, INT32_MAX, INT32_MIN, 0) == (pos < n), "SSE2 any-of-three tail");
+            }
+        }
+    }
+    CHECK(algo::SimdFindInt32_SSE2(values, INT32_MIN, 17) == -1 &&
+          !algo::SimdAnyOf3Int32_SSE2(values, INT32_MIN, 17, 1, 2), "negative counts are empty");
+}
+
+static void TestFixedAddSubBoundaries() {
+    constexpr int32_t inputs[] = {INT32_MIN, INT32_MIN + 1, -1000, -2, -1, 0, 1, 2, 1000, INT32_MAX - 1, INT32_MAX};
+    for (int32_t a : inputs) {
+        for (int32_t b : inputs) {
+            const int64_t sum = static_cast<int64_t>(a) + b;
+            const int64_t diff = static_cast<int64_t>(a) - b;
+            const int64_t expected_add = (a == INT32_MIN && b == INT32_MIN) ? 0
+                : std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX);
+            const int64_t expected_sub = (a == 0 && b == INT32_MIN) ? INT32_MIN
+                : std::clamp<int64_t>(diff, INT32_MIN, INT32_MAX);
+            CHECK(eng::fixed::FixedAdd(a, b) == expected_add, "FixedAdd agrees with Clausewitz boundary oracle");
+            CHECK(eng::fixed::FixedSub(a, b) == expected_sub, "FixedSub agrees with Clausewitz boundary oracle");
+        }
+    }
+}
+
+static void TestGraphBoundaries() {
+    using namespace algo_core;
+    AltLandmarks<1> lm;
+    const int32_t chain[] = {0, 1, 2, 2};
+    AltDirectedEdge path[] = {{1, lm.kInf - 2}, {2, 1}};
+    CHECK(lm.Build(3, 3, chain, path) == 1 && lm.ComputeLowerBound(1, 2) == 1,
+          "ALT accepts a finite shortest distance one below the sentinel");
+    path[0].weight++;
+    CHECK(lm.Build(3, 3, chain, path) == 0 && !lm.valid && lm.ComputeLowerBound(1, 2) == 0,
+          "ALT drops saturated landmarks instead of declaring a reachable pair disconnected");
+    const int32_t fan[] = {0, 2, 3, 3};
+    const AltDirectedEdge alternate[] = {{2, INT64_MAX}, {1, 3}, {2, 4}};
+    CHECK(lm.Build(3, 3, fan, alternate) == 1 && lm.ComputeLowerBound(0, 2) == 7,
+          "ALT keeps an exact finite alternative to a saturated edge");
+    const int32_t malformed[] = {0, 2, 1};
+    CHECK(lm.Build(2, 2, malformed, path) == 0 && !lm.valid, "ALT rejects an out-of-range row before reading it");
+    path[0].weight = -1;
+    CHECK(lm.Build(3, 3, chain, path) == 0, "ALT rejects negative weights");
+
+    CsrDijkstraScratch s;
+    s.EnsureCapacity(2);
+    CHECK(!s.Reached(1), "CSR zero epoch has no reached vertices");
+    uint32_t off[] = {0, 1, 1};
+    CsrEdge64 edges[] = {{5, 1}, {3, 1}};
+    const CsrGraph graph{off, edges, 2, 1};
+    uint32_t epoch = 0;
+    const auto run = [&] { return RunCsrDijkstraFrom(graph, 0, nullptr, 0, s, false, &epoch); };
+    CHECK(graph.Valid() && run() && s.Reached(1) && s.Dist(1) == 5 && epoch != 0, "CSR valid single edge");
+    off[1] = 2;
+    CHECK(!graph.Valid() && !run() && !s.Reached(1) && epoch == 0, "CSR rejects an edge beyond num_edges");
+    off[1] = 1;
+    edges[0].w = -1;
+    CHECK(!run() && !s.Reached(0) && epoch == 0, "CSR negative weight invalidates partial result");
+    edges[0].w = 5;
+    edges[0].to = 2;
+    CHECK(!run() && !s.Reached(0), "CSR rejects an invalid destination");
+    edges[0].to = 1;
+    CHECK(run() && s.Reached(1) && s.Dist(1) == 5, "CSR scratch recovers after rejected queries");
+}
+
+static void TestSdfBoundaries() {
+    using namespace algo_core;
+    SdfCell2D cells[3]{};
+    cells[0].dist_sq = INT32_MIN;
+    cells[2].dist_sq = INT32_MAX;
+    uint8_t out[3]{};
+    QuantizeSdfCellsU8(cells, 3, 16.0f, out);
+    CHECK(out[0] == 0 && out[1] == 127 && out[2] == 255, "SDF normal radius clamps both signs");
+    for (float radius : {0x1p24f, (std::numeric_limits<float>::max)(), std::numeric_limits<float>::infinity()}) {
+        QuantizeSdfCellsU8(cells, 3, radius, out);
+        CHECK(out[0] == 127 && out[1] == 127 && out[2] == 127, "SDF large radius has a finite midpoint");
+    }
+    uint8_t small[] = {0, 3, 4, 8};
+    BoxDownsampleU8InPlace(small, 2, 2, 2);
+    CHECK(small[0] == 3, "ordinary box average still truncates");
+    constexpr uint32_t side = 4105;
+    std::vector<uint8_t> white(side * side, 255);
+    BoxDownsampleU8InPlace(white.data(), side, side, side);
+    CHECK(white.front() == 255, "large white box preserves intensity");
+}
 
 static void TestDeqmMarketMath() {
     using namespace eng::algo::deqm_detail;
@@ -70,15 +183,35 @@ static void TestIwcojRelJoin() {
 }
 
 static void TestMsvcMirrorConcurrentReads() {
-    std::unordered_map<std::string, void*> host_map;
+    struct Key {
+        char bytes[16];
+        uint64_t size, capacity = 15;
+    };
+    struct Node {
+        Node* next;
+        Node* prev;
+        Key key;
+        void* value;
+    };
+    struct Map {
+        uint64_t reserved;
+        Node* head;
+        uint64_t size;
+    };
+    static_assert(offsetof(Node, key) == 0x10 && offsetof(Node, value) == 0x30);
+    static_assert(offsetof(Map, head) == 8 && offsetof(Map, size) == 0x10);
     int v1 = 42, v2 = 99;
-    host_map["key_alpha"] = &v1;
-    host_map["key_beta"]  = &v2;
+    const Key k_alpha{"key_alpha", 9};
+    const Key k_beta{"key_beta", 8};
+    const Key k_miss{"key_missing", 11};
+    Node head{}, alpha{}, beta{};
+    head.next = &alpha;
+    head.prev = &beta;
+    alpha = {&beta, &head, k_alpha, &v1};
+    beta = {&head, &alpha, k_beta, &v2};
+    Map host_map{0, &head, 2};
 
     eng::algo::MsvcStringMapMirror mirror;
-    const std::string k_alpha = "key_alpha";
-    const std::string k_beta  = "key_beta";
-    const std::string k_miss  = "key_missing";
 
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> hits{0};
@@ -109,6 +242,145 @@ static void TestMsvcMirrorConcurrentReads() {
     CHECK(mirror.TryFind(&host_map, &k_beta, out) && out == &v2, "MsvcStringMapMirror beta lookup");
     CHECK(mirror.TryFind(&host_map, &k_miss, out) && out == nullptr, "MsvcStringMapMirror miss");
     CHECK(hits.load(std::memory_order_relaxed) > 0u, "MsvcStringMapMirror concurrent hits");
+
+    alpha.value = &v2;
+    CHECK(mirror.TryFind(&host_map, &k_alpha, out) && out == &v2, "mirror reads a same-key replacement without Reset");
+    alpha.value = nullptr;
+    CHECK(mirror.TryFind(&host_map, &k_alpha, out) && out == nullptr, "mirror reads a live null value");
+    Node replacement{&beta, &head, k_miss, &v1};
+    head.next = &replacement;
+    beta.prev = &replacement;
+    CHECK(mirror.TryFindWithGeneration(&host_map, &k_alpha, out, 1) && !out, "generation invalidates removed key");
+    CHECK(mirror.TryFindWithGeneration(&host_map, &k_miss, out, 1) && out == &v1, "generation finds replacement at unchanged size");
+    mirror.Reset();
+    head.next = &alpha;
+    beta.prev = &alpha;
+    alpha.value = &v2;
+    CHECK(mirror.TryFind(&host_map, &k_alpha, out) && out == &v2, "Reset permits key replacement");
+
+#if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL == 0
+    std::unordered_map<std::string, void*> native;
+    const std::string heap_key(64, 'x');
+    native[heap_key] = &v1;
+    CHECK(mirror.TryFindWithGeneration(&native, &heap_key, out, 10) && out == &v1, "MSVC heap string");
+    native[heap_key] = &v2;
+    CHECK(mirror.TryFindWithGeneration(&native, &heap_key, out, 10) && out == &v2, "MSVC heap key unchanged, pointer updated");
+    native.erase(heap_key);
+    const std::string next_key(64, 'y');
+    native[next_key] = &v1;
+    CHECK(mirror.TryFindWithGeneration(&native, &next_key, out, 11) && out == &v1, "same-size MSVC erase and insert");
+    mirror.Reset();
+#endif
+}
+
+static void TestHashedStringIndexEpoch() {
+    struct Key {
+        char text[16]{};
+        uint64_t len = 3, cap = 15;
+        uint32_t hash = 0, padding = 0;
+    };
+    static_assert(sizeof(Key) == algo::TlsHashedStrIndex::kKeyStride);
+    Key keys[20];
+    for (int i = 0; i < 20; ++i) {
+        std::snprintf(keys[i].text, sizeof(keys[i].text), "k%02d", i);
+        keys[i].hash = static_cast<uint32_t>(i + 1);
+    }
+    algo::TlsHashedStrIndex index;
+    const auto find = [&](uint64_t epoch) {
+        return index.Find(reinterpret_cast<const uint8_t*>(keys), 20, keys[8].hash, 3, keys[8].text, epoch, 20);
+    };
+    CHECK(find(2) == 8, "initial unversioned lookup");
+    const auto indexed = [&](int n, uint64_t generation) {
+        return index.FindAppendOnly(reinterpret_cast<const uint8_t*>(keys), n, keys[8].hash, 3, keys[8].text, generation, 20);
+    };
+    CHECK(indexed(16, 2) == 8, "initial append-only lookup");
+    keys[18] = keys[8];
+    CHECK(indexed(20, 2) == 8, "append-only index preserves the first duplicate");
+    keys[1] = keys[8];
+    CHECK(find(2) == 1, "same epoch and unchanged samples do not hide an earlier duplicate");
+    CHECK(indexed(20, 3) == 1, "odd epoch scans a changed prefix for its earliest match");
+    CHECK(indexed(20, 4) == 1, "new stable epoch rebuilds after an earlier duplicate appears");
+    const char query[] = "K08";
+    for (int n = 0; n <= 20; ++n) {
+        for (int first = 0; first <= n; ++first) {
+            for (int i = 0; i < n; ++i) {
+                keys[i].hash = 3;
+                std::memcpy(keys[i].text, i >= first ? "k08\0x" : "k09\0x", 5);
+            }
+            const auto pos = index.Find(reinterpret_cast<const uint8_t*>(keys), n, 3, 3, query, 2, 20);
+            CHECK(pos == (first == n ? -1 : first), "hash collisions, mutable prefixes, ASCII case and embedded NULs");
+        }
+    }
+
+    char a[] = "abcdefghijklmnop-A";
+    char b[] = "abcdefghijklmnop-B";
+    Key heap[97]{};
+    const auto set = [](Key& k, char* p) {
+        std::memcpy(k.text, &p, sizeof(p));
+        k.cap = 31;
+        k.len = 18;
+        k.hash = 37;
+    };
+    set(heap[96], b);
+    const auto live = [&] {
+        const auto* p = reinterpret_cast<const uint8_t*>(heap);
+        const auto pos = index.Find(p, 97, 37, 18, b, 2, 97);
+        const auto actual = index.FindLiveRecord(p, 97, reinterpret_cast<const uint8_t*>(&heap[96]));
+        CHECK(actual == pos, "heap records and bare needles agree");
+        return actual;
+    };
+    for (int i = 0; i < 96; ++i) {
+        set(heap[i], a);
+        CHECK(live() == 96, "same hash and length, different heap contents");
+        a[17] = 'b';
+        CHECK(live() == i, "an earlier heap key changed without relocating or changing its hash");
+        a[17] = 'A';
+        CHECK(live() == 96, "restoring heap bytes restores the later hit");
+        heap[i] = Key{};
+    }
+    const auto check_pair = [&](Key& left, Key& right, char* x, char* y, int pos) {
+        for (unsigned i = 0; i < 256; ++i) {
+            for (unsigned j = 0; j < 256; ++j) {
+                x[pos] = static_cast<char>(i);
+                y[pos] = static_cast<char>(j);
+                const bool same = index.AsciiStrCaseEqNul(x, y);
+                const auto found = index.FindLiveRecord(reinterpret_cast<const uint8_t*>(&left), 1,
+                                                        reinterpret_cast<const uint8_t*>(&right));
+                if (found != (same ? 0 : -1)) return false;
+            }
+        }
+        x[pos] = y[pos] = 'a';
+        return true;
+    };
+    Key left{"aaaaaaaaaaaaaa",14}, right{"aaaaaaaaaaaaaa",14};
+    CHECK(check_pair(left, right, left.text, right.text, 0), "inline record first-byte equality");
+    CHECK(check_pair(left, right, left.text, right.text, 13), "inline record late-byte equality");
+    set(left, a);
+    set(right, b);
+    a[17] = b[17] = 'a';
+    for (int pos : {0, 7, 15, 16, 17})
+        CHECK(check_pair(left, right, a, b, pos), "heap record equality across the SIMD boundary");
+    a[6] = b[6] = 0;
+    a[7] = 'x';
+    b[7] = 'y';
+    CHECK(index.FindLiveRecord(reinterpret_cast<const uint8_t*>(&left), 1,
+                               reinterpret_cast<const uint8_t*>(&right)) == 0, "bytes after NUL do not count");
+
+    Key needle{"b", 1, 15, 49, 0};
+    for (int n = 0; n <= 97; ++n) {
+        for (int at = 0; at <= n; ++at) {
+            for (int i = 0; i < n; ++i) {
+                heap[i].hash = (i == at || i == at + 1 || (i % 13) == 4) ? 49u : 0u;
+                heap[i].cap = 15;
+                std::memcpy(heap[i].text, i == at || i == at + 1 ? "B\0x" : "X\0b", 4);
+            }
+            const auto pos = index.Find(reinterpret_cast<const uint8_t*>(heap), n, 49, 1, "b", 2, 97);
+            CHECK(pos == (at == n ? -1 : at), "mutable table, first match, collision and block boundaries");
+            const auto actual = index.FindLiveRecord(reinterpret_cast<const uint8_t*>(heap), n,
+                                                    reinterpret_cast<const uint8_t*>(&needle));
+            CHECK(actual == pos, "record lookup respects embedded NULs and mixed case");
+        }
+    }
 }
 
 static void TestSeqlockSet2Way() {
@@ -172,6 +444,13 @@ static void TestQ16TranscendentalAndPhilox() {
     const double exp4 = static_cast<double>(q16::ExpClamped(4 * q16::kOne, 6554, 100 * q16::kOne)) / 65536.0;
     CHECK(std::fabs(exp4 - std::exp(4.0)) < 0.001, "q16::ExpClamped(4.0, max=100) has no cliff jump");
     CHECK(std::abs(q16::Pow(q16::kOne * 2, q16::kOne * 2) - q16::kOne * 4) <= 2, "q16::Pow(2, 2) ~= 4");
+    CHECK(q16::Pow(1, 0) == q16::kOne, "smallest positive Q16 base raised to zero");
+    CHECK(q16::Pow(1, -q16::kOne) == 524288, "reciprocal of smallest positive Q16 saturates high");
+    CHECK(q16::Pow(1, q16::kOne / 2, 0) == 256, "square root of 2^-16 is 2^-8");
+    CHECK(q16::Pow(0, 0) == 6554 && q16::Pow(-1, 0) == 6554, "nonpositive Q16 bases keep their fallback");
+    CHECK(q16::Pow(1, INT32_MIN) == 524288 && q16::Pow(1, INT32_MAX) == 6554,
+          "smallest Q16 base saturates at both exponent extremes");
+    CHECK(q16::Pow(q16::kOne, INT32_MIN) == q16::kOne, "unit base is stable at INT32_MIN");
     CHECK(q16::BandLogRatio((std::numeric_limits<int32_t>::max)(), 0, q16::kOne, 66) > 0,
           "q16::BandLogRatio int64 overflow-safe");
 
@@ -206,6 +485,26 @@ static void TestQ16TranscendentalAndPhilox() {
 
 static void TestBandConstrainedSinkhornEot() {
     using namespace eng::algo;
+
+    {
+        BandConstrainedSinkhornQ16 balanced(2u);
+        constexpr uint32_t off[] = {0, 2}, col[] = {0, 1}, eligible[] = {1, 1};
+        constexpr int32_t quota[] = {32768, 32768};
+        BandConstrainedSinkhornQ16::Config cfg{};
+        cfg.iterations = 128;
+        int32_t unused[2]{}, unmodified[2] = {1, 2};
+        balanced.SolveSparseQ16(SIZE_MAX, off, col, quota, unused, 0, 2, eligible, quota, quota, unmodified, cfg);
+        CHECK(unmodified[0] == 1 && unmodified[1] == 2, "invalid row count is rejected without size overflow");
+        for (const int32_t gap : {4 * q16::kOne, -4 * q16::kOne}) {
+            const int32_t logits[] = {gap, 0};
+            int32_t weight[2]{}, psi[2]{};
+            balanced.Reset();
+            balanced.SolveSparseQ16(1, off, col, logits, weight, 0, 2, eligible, quota, quota, psi, cfg);
+            CHECK(std::abs(psi[0] - psi[1] - gap) <= 2, "equal quotas preserve the logit gap across gauge shifts");
+            CHECK(std::abs(psi[0]) <= cfg.psi_max_q16 && std::abs(psi[1]) <= cfg.psi_max_q16,
+                  "gauge shift respects both price limits");
+        }
+    }
 
     BandConstrainedSinkhornQ16 solver(8u);
     constexpr size_t kRows = 60u;
@@ -275,6 +574,69 @@ static void TestBandConstrainedSinkhornEot() {
 
 static void TestErlang2HawkesNet() {
     using namespace eng::algo;
+
+    {
+        for (int mix : {0, 1, 32768, 65535, 65536}) {
+            Erlang2HawkesNet<3> opt, ref;
+            const HawkesExcitationRule rules[] = {{0, 2, 32767, mix}, {1, 2, 12345, mix}};
+            opt.SetMotifParams(2, 49152, 0);
+            ref.SetMotifParams(2, 49152, mix);
+            CHECK(opt.TrySetRulesWithDestinationMix(rules), "matching per-destination delays accepted");
+            ref.SetRules(rules);
+            opt.TriggerEvent(1, 0, 0, 7);
+            ref.TriggerEvent(1, 0, 0, 7);
+            int64_t u = 32767, v = 0;
+            for (int t = 0; t < 24; ++t) {
+                if (t == 3) {
+                    u += 12345;
+                    opt.TriggerEvent(1, 1, t, 9);
+                    ref.TriggerEvent(1, 1, t, 9);
+                }
+                int32_t mult = 0, ref_mult = 0;
+                uint32_t anchor = 0, ref_anchor = 0;
+                const auto expected = ((65536 - mix) * u + mix * v) >> 16;
+                CHECK(opt.EvaluateDriveQ16(1, 2, mult, anchor) == expected, "exact destination mix impulse trace");
+                CHECK(ref.EvaluateDriveQ16(1, 2, ref_mult, ref_anchor) == expected &&
+                      mult == ref_mult && anchor == ref_anchor, "explicit delay import matches manual readout");
+                opt.AdvanceStep(t + 1);
+                ref.AdvanceStep(t + 1);
+                v = (3 * v + u) >> 2;
+                u = (3 * u) >> 2;
+            }
+        }
+        Erlang2HawkesNet<3> model;
+        const HawkesExcitationRule good[] = {{0, 1, 32768, 0}, {0, 2, 32768, 65536}};
+        const HawkesExcitationRule conflict[] = {{0, 1, 1000, 65536}, {2, 1, 5000, 0}};
+        const HawkesExcitationRule invalid[] = {{0, 1, 8000, -1}, {0, 1, 8000, 65537},
+                                                {0, 3, 8000, 0}, {3, 1, 8000, 0}};
+        CHECK(model.TrySetRulesWithDestinationMix(good), "independent destination delays accepted");
+        CHECK(!model.TrySetRulesWithDestinationMix(conflict), "conflicting incoming delays rejected");
+        for (const auto& bad : invalid) {
+            CHECK(!model.TrySetRulesWithDestinationMix({&bad, 1}), "invalid rule rejected");
+        }
+        model.TriggerEvent(1, 0, 0);
+        int32_t refractory = 0;
+        uint32_t anchor = 0;
+        CHECK(model.EvaluateDriveQ16(1, 1, refractory, anchor) == 32768 &&
+              model.EvaluateDriveQ16(1, 2, refractory, anchor) == 0, "rejected updates preserve rules and both mixes");
+        model.SetRules(conflict);
+        CHECK(model.EvaluateDriveQ16(1, 1, refractory, anchor) == 32768, "legacy SetRules leaves motif readout unchanged");
+    }
+
+    {
+        Erlang2HawkesNet<1> impulse;
+        constexpr HawkesExcitationRule rule[] = {{0, 0, 32768, 32768}};
+        impulse.SetRules(rule);
+        impulse.TriggerEvent(1, 0, 0);
+        int32_t refractory = 0;
+        uint32_t anchor = 0;
+        impulse.SetMotifParams(0, 32768, 0);
+        CHECK(impulse.EvaluateDriveQ16(1, 0, refractory, anchor) == 32768, "immediate motif uses the input impulse");
+        impulse.SetMotifParams(0, 32768, 65536);
+        CHECK(impulse.EvaluateDriveQ16(1, 0, refractory, anchor) == 0, "delayed motif starts with no output");
+        impulse.AdvanceStep(1);
+        CHECK(impulse.EvaluateDriveQ16(1, 0, refractory, anchor) == 16384, "delayed motif responds after a step");
+    }
 
     Erlang2HawkesNet<4> net;
     net.SetMotifParams(0u, 49152, 65536);
@@ -610,12 +972,318 @@ static void TestReroutePolicyBitsetAndFlatMask() {
         }
     }
     CHECK(lost_rounds == 0, "FlatWaitFreeMaskIndex concurrent bit RMW has zero lost updates");
+
+    constexpr int kRounds = 2000;
+    std::barrier<> phase(3);
+    const auto writer = [&](size_t first) {
+        for (int round = 0; round < kRounds; ++round) {
+            phase.arrive_and_wait();
+            for (size_t b = first; b < first + 32u; ++b) race_idx.SetBitRelaxed(0, b);
+            phase.arrive_and_wait();
+            phase.arrive_and_wait();
+            for (size_t b = first; b < first + 32u; ++b) race_idx.ClearBitRelaxed(0, b);
+            phase.arrive_and_wait();
+        }
+    };
+    std::thread low(writer, 0u), high(writer, 32u);
+    int lost_sets = 0, lost_clears = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        race_idx.ClearAll();
+        phase.arrive_and_wait();
+        phase.arrive_and_wait();
+        for (size_t b = 0; b < 64u; ++b) {
+            if (!race_idx.TestBit(0, b)) ++lost_sets;
+        }
+        phase.arrive_and_wait();
+        phase.arrive_and_wait();
+        if (race_idx.HasAnyBit(0)) ++lost_clears;
+    }
+    low.join();
+    high.join();
+    CHECK(lost_sets == 0 && lost_clears == 0, "relaxed bit updates on the same word preserve disjoint writes");
+}
+
+static void TestU16Tails() {
+    using namespace algo::bitset_simd;
+    if (!HasVarSimdAvx2()) return;
+    uint16_t values[280]{};
+    for (int n = 0; n <= 257; ++n) {
+        for (int offset = 0; offset < 16; ++offset) {
+            auto* data = values + offset;
+            std::fill_n(data, n, uint16_t{23});
+            data[n] = UINT16_MAX;
+            CHECK(!ScanU16ArrayAvx2(data, data+n, UINT16_MAX), "outside sentinel");
+            CHECK(!ScanU16ArrayAvx2(data, data+n, 0), "zero ID is absent");
+            for (int pos = 0; pos < n; ++pos) {
+                data[pos] = UINT16_MAX;
+                CHECK(ScanU16ArrayAvx2(data, data+n, UINT16_MAX), "u16 membership");
+                data[pos] = 23;
+            }
+        }
+    }
+}
+
+static void TestFlagScansAndKeys() {
+    using namespace algo::bitset_simd;
+    uint16_t values[74]{};
+    for (int n = 0; n <= 68; ++n) {
+        auto* first = values + 1;
+        std::fill_n(first, n, uint16_t{23});
+        first[n] = 0;
+        CHECK(!SimdScanU16Array(first, first+n, 0), "u16 dispatch excludes sentinel and padding");
+        for (int p = 0; p < n; ++p) {
+            first[p] = 0;
+            CHECK(SimdScanU16Array(first, first+n, 0), "u16 dispatch accepts zero at each lane");
+            first[p] = 23;
+        }
+    }
+    uintptr_t keys[]{0, 0x100000002ULL, 0x200000001ULL, 7, 9, 11};
+    CHECK(!SimdScanU64Flat(keys+1, 4, 0x100000001ULL), "u64 halves must match in one lane");
+    CHECK(SimdScanU64Flat(keys+1, 5, 11) && !SimdScanU64Flat(keys+1, 4, 11), "u64 tail bounds");
+    int32_t pairs[]{0, 3, 1, 3, 2, 3, 3, 4, 4, 5, 3, 6, 6, 7, 7, 8, 8, 9};
+    for (bool avx : {false, HasVarSimdAvx2()}) {
+        CHECK(FindPairI32KeyFast(pairs, 9, 3, avx) == 3, "pair scan takes first key, ignoring values");
+        CHECK(FindPairI32KeyFast(pairs, 9, 9, avx) == -1, "pair scan miss");
+    }
+    CHECK(algo::HashVarSlice64("", 0) == 0xCA813BF4C7ABF0A9ULL, "empty variable key");
+    CHECK(algo::HashVarSlice64("tag\0id-1234", 11) == 0x08EE9118E3C27AA3ULL, "variable key with embedded NUL and tail");
+    CHECK(algo::HashVarSlice64("0123456789abcdef", 16) == 0x4C3CF93CC0A06673ULL, "variable key full words");
+
+    eng::algo::FrequentFlagIndex<6, 2> map;
+    const auto a = map.PackKey(1, 3), b = map.PackKey(2, 3), c = map.PackKey(1, 4);
+    std::vector<uint32_t> flags{c, b, a, b, c, b, a};
+    map.Build(flags);
+    CHECK(map.Find(2, 3) == 6 && map.Find(1, 3) == 7 && map.Find(1, 4) == 0xFF, "flag frequency and key tie order");
+    flags.clear();
+    map.Build(flags);
+    CHECK(map.Find(2, 3) == 0xFF, "empty rebuild discards prior keys");
+    uint32_t i, j, k;
+    eng::algo::PointerBloom256Indices(reinterpret_cast<const void*>(uintptr_t{0x12345678}), i, j, k);
+    CHECK(i == 128 && j == 161 && k == 172, "pointer Bloom hash ordering");
+}
+
+static void TestDuplicateKeyIndex() {
+    using namespace eng::algo;
+    struct Row {
+        IndexKey80 key;
+        bool enabled;
+        static bool Project(const Row& r, IndexKey80& k) noexcept { k = r.key; return r.enabled; }
+    };
+    DuplicateKeyIndex80<Row, Row> table;
+    Row a{{123, 0}, true}, b{{123, 1}, true}, excluded{{123, 1}, false};
+    Row* rows[]{&a, nullptr, &b, &a, &excluded};
+    table.Rebuild(&a, 8, rows, 5);
+    CHECK(table.IsSynced(&a, 8, rows, 5) && !table.IsSynced(&b, 8, rows, 5), "index owner check");
+    CHECK(table.Size() == 2 && table.Find(b.key).ptr == &b, "index projection and high 16 bits");
+    for (uint64_t n = 0; n < 300; ++n) table.InsertUnique({n, 2}, &b);
+    CHECK(table.Find(a.key).state == IndexLookupState::MultiDuplicate && !table.Find(a.key).ptr, "duplicate survives growth");
+    CHECK(table.Erase(a.key) && !table.Erase(a.key) && table.Find(b.key).ptr == &b, "index backshift after erase");
+    for (uint64_t n = 0; n < 300; ++n) CHECK(table.Find({n, 2}).ptr == &b, "index collision chain");
+}
+
+static void TestReachabilityMatrix() {
+    struct Version {
+        bool TryReadBegin(uint64_t& start) const { start = 0; return true; }
+        bool ReadRetry(uint64_t) const { return false; }
+        struct WriteGuard { explicit WriteGuard(Version&) {} };
+    };
+    eng::algo::ReachabilityMatrix<65, Version> matrix;
+    uint64_t epoch = 1;
+    auto current = [&] { return epoch; };
+    int visits = 0;
+    bool bad = false, value = false;
+    auto edges = [&](int32_t from, auto emit) {
+        ++visits;
+        if (from == 0) return emit(1);
+        return from != 1 || emit(bad ? 65 : 64);
+    };
+    auto query = [&](size_t x, size_t y) { return matrix.TryQuery(&epoch, 1, 65, x, y, current, edges, value); };
+    CHECK(query(0, 64) && value && query(64, 0) && !value && visits == 65, "cross-word closure and cache hit");
+    CHECK(query(64, 64) && value && !query(65, 0), "diagonal and invalid source");
+    bad = true;
+    ++epoch;
+    CHECK(!query(0, 64) && !query(0, 64) && visits == 67, "invalid edge cancels publication for this epoch");
+    bad = false;
+    matrix.Invalidate();
+    CHECK(query(0, 64) && value && visits == 132, "rebuild after invalidation");
+}
+
+static void TestMemoScopes() {
+    eng::algo::RecursivePairMemo<8> cache;
+    int calls = 0;
+    auto value = [&]() -> uint8_t { return static_cast<uint8_t>(++calls); };
+    auto inner = [&]() -> uint8_t {
+        const auto a = cache.Lookup(32, 16, false, 0, value);
+        CHECK(cache.Lookup(32, 16, false, 0, value) == a, "memo reused in one recursion");
+        return a;
+    };
+    CHECK(cache.Lookup(0, 0, false, 0, inner) == 1 && cache.Lookup(0, 0, false, 0, inner) == 2, "mutable root invalidation");
+    CHECK(cache.Lookup(32, 16, true, 1, value) == 3 && cache.Lookup(32, 16, true, 1, value) == 3, "stable reuse");
+    CHECK(cache.Lookup(32, 16, true, 2, value) == 4, "stable epoch invalidation");
+
+    algo::ScanPredicateMemo<2> memo(3);
+    int evaluated = 0;
+    auto accept = [&] { ++evaluated; return true; };
+    CHECK(memo.Test(1, accept) && memo.Test(1, accept) && memo.Test(2, accept) &&
+          memo.Test(2, accept) && evaluated == 3, "scan memo cache and overflow");
+    CHECK(!memo.Test(0, [] { return false; }) && !memo.Test(0, accept) && evaluated == 3, "scan caches false");
+    alignas(8) uint8_t buckets[96]{};
+    buckets[4] = 1; buckets[8] = 'x'; buckets[24] = 1; buckets[52] = 255;
+    auto probe = [&](const char* key) { return algo::RobinHoodProbeSso<48, 4, 8>(buckets, 0, 0, key, 1); };
+    CHECK(probe("x") == buckets && !probe("y"), "SSO probe sentinel and equality");
+}
+
+static void TestScaledProductAndMasks() {
+    using P = algo::Mul1e5Policy;
+    constexpr int64_t values[] = {INT64_MIN, -92233720368548LL, -92233720368547LL,
+        -3037000500LL, -100001, -100000, -1, 0, 1, 99999, 100000, 100001, 3037000500LL,
+        92233720368547LL, 92233720368548LL, INT64_MAX};
+    for (int64_t a : values) for (int64_t b : values) {
+        const uint64_t product = static_cast<uint64_t>(a) * static_cast<uint64_t>(b);
+        const int64_t ref = std::bit_cast<int64_t>(product) / 100000;
+        CHECK(algo::Mul1e5Wrapped(a,b) == ref && algo::Mul1e5Wrapped<P::Identity>(a,b) == ref &&
+              algo::Mul1e5Wrapped<P::IdentityMagic>(a,b) == ref, "signed division of low 64 product bits");
+    }
+    CHECK(eng::algo::Mul1e5Exact(4000000001LL, -4000000001LL) == -160000000080000LL &&
+          eng::algo::Mul1e5Exact(4000000001LL, 4000000001LL) == 160000000080000LL,
+          "split product preserves high bits and truncates toward zero");
+    CHECK(eng::algo::Floor1e5ToInt32(-100001) == -2 &&
+          eng::algo::Floor1e5ToInt32(-100000) == -1 && eng::algo::Floor1e5ToInt32(-1) == -1,
+          "negative floor");
+    int64_t row[130];
+    for (uint32_t i = 0; i < 130; ++i) row[i] = values[i % 16];
+    for (uint32_t n = 0; n <= 130; ++n) {
+        uint64_t result[3]{}, expected[3]{};
+        for (uint32_t i = 0; i < n; ++i)
+            if (row[i] > 0) expected[i / 64] |= 1ULL << (i % 64);
+        algo::PackPositiveInt64RowSse2(result, row, n, _mm_setzero_si128());
+        CHECK(!std::memcmp(result, expected, sizeof(result)), "signed straddle and SIMD mask tails");
+    }
+    for (uint32_t i = 0; i < 64; ++i) {
+        CHECK(algo::Transpose8x8Bits(1ULL << i) == (1ULL << (8 * (i % 8) + i / 8)), "transpose single bit");
+    }
+    constexpr uint64_t key = 0x123456789ABCDEF0ULL;
+    uint32_t ref = 0x811C9DC5u;
+    for (unsigned i = 0; i < 8; ++i) ref = (ref ^ static_cast<uint8_t>(key >> (8 * i))) * 0x01000193u;
+    using namespace eng::algo::bits;
+    CHECK(Fnv1a32U64(key) == ref && Fnv1a32U32(Fnv1a32U32(uint32_t(key & UINT32_MAX)), uint32_t(key >> 32)) == ref,
+          "FNV byte order");
+}
+
+static void TestLookupBoundaries() {
+    uintptr_t table[8]{};
+    uint32_t count = 0;
+    CHECK(algo::PtrSetInsert(table, 8, 0, count) && !count && !algo::PtrSetContains(table, 8, 0), "null key");
+    for (uintptr_t i = 1; i <= 6; ++i)
+        CHECK(algo::PtrSetInsert(table, 8, i, count) && algo::PtrSetContains(table, 8, i), "pointer membership");
+    CHECK(count == 6 && algo::PtrSetInsert(table, 8, 3, count) && count == 6 &&
+          !algo::PtrSetInsert(table, 8, 7, count), "load limit keeps existing keys");
+
+    eng::algo::SparseFirstIndex<32> first;
+    int32_t keys[]{99, 3, -4, 3, 7};
+    int32_t index = -9;
+    auto find = [&](int32_t id, uint32_t epoch) { return first.TryFind(keys, 5, id, 1, epoch, false, index); };
+    CHECK(!find(3, 1) && find(3, 1) && index == 1, "warm-up and first duplicate");
+    CHECK(find(-4, 1) && index == 2 && find(99, 1) && index == 0, "out-of-bound keys use the original scan");
+    keys[1] = 8;
+    CHECK(find(3, 2) && index == 3 && find(8, 2) && index == 1, "epoch covers interior mutations");
+    CHECK(find(1, 2) && index == -1, "absent key");
+}
+
+static void TestPriorityTiesAndSearch() {
+    using namespace eng::algo;
+    struct Item { int key, id; };
+    constexpr auto higher = [](const Item& a, const Item& b) { return a.key < b.key; };
+    using Queue = RightTieBinaryHeap<Item, higher, int32_t>;
+    std::vector<Item> a, b;
+    for (int i = 1; i <= 4; ++i) {
+        Queue::PushSwap(a, {1, i});
+        Queue::PushHole(b, {1, i});
+    }
+    for (int id : {4, 2, 3, 1}) {
+        const auto x = Queue::PopSwap(a), y = Queue::PopHole(b);
+        CHECK(x.id == id && y.id == id, "equal priority order");
+    }
+    CHECK(AsciiCaseInsensitiveEqNulStop("ABCDEFGH\0X", "abcdefgh\0Y", 10) &&
+          !AsciiCaseInsensitiveEqNulStop("aaaaaaa@", "aaaaaaa\x60", 8), "ASCII and NUL stop");
+    int x[18]{};
+    const void* ptrs[18]{};
+    uint64_t keys[18]{};
+    for (int i = 0; i < 18; ++i) {
+        ptrs[i] = x + i;
+        keys[i] = (static_cast<uint64_t>(i) << 32) | 7;
+    }
+    for (int n = 0; n < 18; ++n) {
+        CHECK(!ScanPtrArraySse2U8(ptrs, n, ptrs[n]) && FindUint64KeySse2(keys, n, keys[n]) == -1, "scan end");
+        if (n) CHECK(ScanPtrArraySse2U8(ptrs, n, ptrs[n-1]) &&
+                     FindUint64KeySse2(keys, n, keys[n-1]) == n-1, "last distinct high half");
+    }
+    uint8_t bytes[17]{};
+    bytes[2] = 2; bytes[6] = 255; bytes[14] = 3; bytes[16] = 128;
+    for (int n : {15, 16, 17}) {
+        uint32_t indices[]{0, 0, 99};
+        CHECK(ScanUint8GeSse2<3>(bytes, n, indices, 2) == (n > 16 ? 3 : 2) &&
+              indices[0] == 6 && indices[1] == 14 && indices[2] == 99, "bounded match output");
+    }
+}
+
+static void TestVectorAndDivision() {
+    using namespace eng::algo;
+    for (int n = 0; n <= 17; ++n) for (int delta : {-2, -1, 0, 1, 2}) {
+        int64_t data[22], expected[22], dec[22];
+        for (int i = 0; i < 22; ++i) {
+            data[i] = expected[i] = (i & 1) ? INT64_MAX - i : i + 1;
+            dec[i] = (i % 3) ? 0 : (1LL << 32);
+        }
+        for (int op = 0; op < 4; ++op) {
+            int64_t* dst = data + 2;
+            if (op == 0) AddI64Sse2(dst, dst + delta, n);
+            if (op == 1) SubI64Sse2(dst, dst + delta, n);
+            if (op == 2) FusedAddSubI64Sse2(dst, dst + delta, dec, n);
+            if (op == 3) MaskClearI64Sse2(dst, dec, n);
+            for (int i = 0; i < n;) {
+                const int group = n - i >= 4 ? 4 : n - i >= 2 ? 2 : 1;
+                int64_t next[4]{};
+                for (int j = 0; j < group; ++j) {
+                    const uint64_t x = expected[2+i+j], y = expected[2+i+j+delta];
+                    const uint64_t z = dec[i+j];
+                    next[j] = std::bit_cast<int64_t>(op == 0 ? x+y : op == 1 ? x-y : op == 2 ? x+y-z : z ? 0ULL : x);
+                }
+                std::memcpy(expected + 2 + i, next, sizeof(int64_t) * group);
+                i += group;
+            }
+            CHECK(!std::memcmp(data, expected, sizeof(data)), "overlapping SIMD lanes and wrap");
+        }
+    }
+    constexpr int64_t vals[]{INT64_MIN, -100003, -9, -2, -1, 0, 1, 2, 3, 7, 100000, INT64_MAX};
+    for (int64_t d : vals) {
+        MagicDivS64 magic{};
+        BuildMagicDivS64(d, magic);
+        for (int64_t n : vals) {
+            const int64_t expected = !d || (n == INT64_MIN && d == -1) ? n : n / d;
+            CHECK(ApplyMagicDivS64(n, magic) == expected, "signed division boundaries");
+        }
+    }
 }
 
 int main() {
+    TestPriorityTiesAndSearch();
+    TestVectorAndDivision();
+    TestLookupBoundaries();
+    TestScaledProductAndMasks();
+    TestFlagScansAndKeys();
+    TestDuplicateKeyIndex();
+    TestReachabilityMatrix();
+    TestMemoScopes();
+    TestU16Tails();
+    TestInt32SearchBoundaries();
+    TestFixedAddSubBoundaries();
+    TestGraphBoundaries();
+    TestSdfBoundaries();
     TestDeqmMarketMath();
     TestIwcojRelJoin();
     TestMsvcMirrorConcurrentReads();
+    TestHashedStringIndexEpoch();
     TestSeqlockSet2Way();
     TestQ16TranscendentalAndPhilox();
     TestBandConstrainedSinkhornEot();

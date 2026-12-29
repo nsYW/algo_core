@@ -39,16 +39,21 @@ class MsvcStringMapMirror {
         uint64_t    hash    = 0;
         uint32_t    len     = 0;
         uint32_t    prefix4 = 0;
-        const char* str_ptr = nullptr;
-        void*       val_ptr = nullptr;
+        const uint8_t* node = nullptr;
     };
 
     struct Snapshot {
         uintptr_t         map_ptr   = 0;
         uintptr_t         head_ptr  = 0;
         uint64_t          map_size  = 0;
+        uint64_t          key_generation = 0;
         uint32_t          mask      = 0;
         std::vector<Slot> slots;
+        mutable const Snapshot* retired_next = nullptr;
+
+        bool Matches(uintptr_t map, uintptr_t head, uint64_t size, uint64_t generation) const noexcept {
+            return map_ptr == map && head_ptr == head && map_size == size && key_generation == generation;
+        }
     };
 
     static constexpr uint32_t kReaderSlots = 128u;
@@ -113,7 +118,21 @@ class MsvcStringMapMirror {
     ReaderSlot*                               reader_slots_{nullptr};
     alignas(128) std::atomic<uint64_t>        fallback_readers_{0ULL};
     alignas(128) std::atomic_flag             build_lock_ = ATOMIC_FLAG_INIT;
-    std::vector<const Snapshot*>              retired_;
+    const Snapshot*                           retired_ = nullptr;
+
+    void Retire(const Snapshot* snap) noexcept {
+        if (!snap) return;
+        snap->retired_next = retired_;
+        retired_ = snap;
+    }
+
+    void ReclaimDrained() noexcept {
+        while (retired_) {
+            const Snapshot* snap = retired_;
+            retired_ = snap->retired_next;
+            delete snap;
+        }
+    }
 
     __forceinline static uint32_t CurrentThreadIdNonZero() noexcept {
 #if defined(_WIN32)
@@ -199,11 +218,11 @@ class MsvcStringMapMirror {
     }
 
     const Snapshot* RebuildAndAcquireReader(const uint8_t* map_base, uintptr_t head, uint64_t sz,
-                                            ReaderGuard& guard) noexcept {
+                                            uint64_t generation, ReaderGuard& guard) noexcept {
         LockBuild();
         const Snapshot* cur = cur_.load(std::memory_order_relaxed);
         const uintptr_t map_u = reinterpret_cast<uintptr_t>(map_base);
-        if (cur && cur->map_ptr == map_u && cur->head_ptr == head && cur->map_size == sz) {
+        if (cur && cur->Matches(map_u, head, sz, generation)) {
             guard.Acquire();
             UnlockBuild();
             return cur;
@@ -229,6 +248,7 @@ class MsvcStringMapMirror {
             snap->map_ptr  = map_u;
             snap->head_ptr = head;
             snap->map_size = sz;
+            snap->key_generation = generation;
             snap->mask     = cap - 1u;
             snap->slots.resize(cap);
         } catch (...) {
@@ -248,14 +268,13 @@ class MsvcStringMapMirror {
                 ok = false;
                 break;
             }
-            void* val = *reinterpret_cast<void* const*>(nb + 0x30u);
             const uint64_t h   = HashStringView64(sdata, slen);
             const uint32_t pfx = LoadPrefix4(sdata, slen);
             uint32_t idx = static_cast<uint32_t>(h) & snap->mask;
             while (snap->slots[idx].hash != 0ULL) {
                 idx = (idx + 1u) & snap->mask;
             }
-            snap->slots[idx] = {h, slen, pfx, sdata, val};
+            snap->slots[idx] = {h, slen, pfx, nb};
             node = *reinterpret_cast<const uintptr_t*>(node);
         }
 
@@ -265,20 +284,12 @@ class MsvcStringMapMirror {
             return nullptr;
         }
 
-        if (cur) {
-            try {
-                retired_.push_back(cur);
-            } catch (...) {
-            }
-        }
+        Retire(cur);
         cur_.store(snap, std::memory_order_release);
 
-        if (!retired_.empty()) {
+        if (retired_) {
             FlushReaderMemoryBarriers();
-            if (AllReadersDrained()) {
-                for (const Snapshot* p : retired_) delete p;
-                retired_.clear();
-            }
+            if (AllReadersDrained()) ReclaimDrained();
         }
 
         guard.Acquire();
@@ -299,6 +310,11 @@ public:
     }
 
     __forceinline bool TryFind(const void* map_base_void, const void* std_str_key, void*& out_val) noexcept {
+        return TryFindWithGeneration(map_base_void, std_str_key, out_val, 0u);
+    }
+
+    __forceinline bool TryFindWithGeneration(const void* map_base_void, const void* std_str_key,
+                                            void*& out_val, uint64_t generation) noexcept {
         if (!map_base_void || !std_str_key) return false;
         const auto* map_base = reinterpret_cast<const uint8_t*>(map_base_void);
         const uintptr_t head = *reinterpret_cast<const uintptr_t*>(map_base + 0x08u);
@@ -312,9 +328,9 @@ public:
         const uintptr_t map_u = reinterpret_cast<uintptr_t>(map_base);
         ReaderGuard guard(AcquireLocalReaderSlot(), &fallback_readers_);
         const Snapshot* snap = cur_.load(std::memory_order_acquire);
-        if (!snap || snap->map_ptr != map_u || snap->head_ptr != head || snap->map_size != sz) {
+        if (!snap || !snap->Matches(map_u, head, sz, generation)) {
             guard.Release();
-            snap = RebuildAndAcquireReader(map_base, head, sz, guard);
+            snap = RebuildAndAcquireReader(map_base, head, sz, generation, guard);
             if (!snap) return false;
         }
 
@@ -327,10 +343,14 @@ public:
         for (;;) {
             const Slot& s = slots[idx];
             if (s.hash == 0ULL) break;
-            if (s.hash == h && s.len == klen && s.prefix4 == pfx &&
-                (klen <= 4u || std::memcmp(s.str_ptr + 4, kdata + 4, klen - 4u) == 0)) {
-                out_val = s.val_ptr;
-                break;
+            if (s.hash == h && s.len == klen && s.prefix4 == pfx) {
+                const char* str = nullptr;
+                uint32_t len = 0;
+                if (!ReadMsvcStdStringView(s.node + 0x10u, str, len)) return false;
+                if (len == klen && std::memcmp(str, kdata, len) == 0) {
+                    out_val = *reinterpret_cast<void* const*>(s.node + 0x30u);
+                    break;
+                }
             }
             idx = (idx + 1u) & m;
         }
@@ -343,16 +363,9 @@ public:
             return;
         }
         LockBuild();
-        const Snapshot* cur = cur_.exchange(nullptr, std::memory_order_seq_cst);
-        if (cur) {
-            try {
-                retired_.push_back(cur);
-                cur = nullptr;
-            } catch (...) {
-            }
-        }
+        Retire(cur_.exchange(nullptr, std::memory_order_seq_cst));
         // Flush write buffers so in-flight readers either bumped shard count or observe cur_ == nullptr.
-        if (cur != nullptr || !retired_.empty()) {
+        if (retired_) {
             FlushReaderMemoryBarriers();
             constexpr uint32_t kPauseSpins = 64u;
             constexpr uint32_t kMaxSpins   = 65536u;
@@ -365,11 +378,7 @@ public:
                 }
                 ++spin;
             }
-            if (AllReadersDrained()) {
-                delete cur;
-                for (const Snapshot* p : retired_) delete p;
-                retired_.clear();
-            }
+            if (AllReadersDrained()) ReclaimDrained();
         }
         UnlockBuild();
     }

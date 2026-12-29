@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fast_primitives.h"
+#include "fixed_point.h"
 
 #include <bit>
 #include <cstddef>
@@ -10,16 +11,6 @@
 
 #if defined(_MSC_VER) && defined(_M_X64)
 #include <intrin.h>
-#endif
-
-#ifndef ALGO_CORE_FORCEINLINE
-#if defined(_MSC_VER)
-#define ALGO_CORE_FORCEINLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-#define ALGO_CORE_FORCEINLINE inline __attribute__((always_inline))
-#else
-#define ALGO_CORE_FORCEINLINE inline
-#endif
 #endif
 
 namespace algo {
@@ -42,6 +33,61 @@ using ::eng::algo::ExactISqrt64;
 #else
     return num / 100000LL;
 #endif
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE int64_t AddWrap64(int64_t a, int64_t b) noexcept {
+    return static_cast<int64_t>(static_cast<uint64_t>(a) + static_cast<uint64_t>(b));
+}
+
+enum class Mul1e5Policy { Plain, Identity, IdentityMagic };
+
+template<Mul1e5Policy Policy = Mul1e5Policy::Plain>
+[[nodiscard]] ALGO_CORE_FORCEINLINE int64_t Mul1e5Wrapped(int64_t a, int64_t b) noexcept {
+    if constexpr (Policy == Mul1e5Policy::Identity) {
+        if (a == 100000LL &&
+            static_cast<uint64_t>(b) + 92233720368547ULL <= 184467440737094ULL) {
+            return b;
+        }
+    } else if constexpr (Policy == Mul1e5Policy::IdentityMagic) {
+        if (a == 100000LL && b >= -92233720368547LL && b <= 92233720368547LL) {
+            return b;
+        }
+    }
+    const int64_t prod = static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
+    if constexpr (Policy == Mul1e5Policy::IdentityMagic) {
+        return FixedDiv100kExact(prod);
+    } else {
+        return prod / 100000LL;
+    }
+}
+
+[[nodiscard]] ALGO_CORE_FORCEINLINE bool High64AllZeroSse2(const uint8_t* data, int32_t n) noexcept {
+    if (n <= 0) {
+        return true;
+    }
+    if (*reinterpret_cast<const int64_t*>(data + 8) != 0LL) {
+        return false;
+    }
+    if (n == 1) {
+        return true;
+    }
+    int32_t i = 1;
+    const __m128i zero = _mm_setzero_si128();
+    for (; i + 1 < n; i += 2) {
+        const __m128i e0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + static_cast<size_t>(i) * 16u));
+        const __m128i e1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + static_cast<size_t>(i + 1) * 16u));
+        const __m128i amts = _mm_unpackhi_epi64(e0, e1);
+        const __m128i eq = _mm_cmpeq_epi32(amts, zero);
+        if (_mm_movemask_epi8(eq) != 0xFFFF) {
+            return false;
+        }
+    }
+    if (i < n) {
+        if (*reinterpret_cast<const int64_t*>(data + static_cast<size_t>(i) * 16u + 8u) != 0LL) {
+            return false;
+        }
+    }
+    return true;
 }
 
 [[nodiscard]] ALGO_CORE_FORCEINLINE uint32_t Pack4Int64PosSse2(const int64_t* p, const __m128i zero) noexcept {
@@ -193,7 +239,7 @@ ALGO_CORE_FORCEINLINE void TransposeBitMatrixWithAny(const uint64_t* row_major, 
     int32_t i = 0;
     if (n >= 4) {
         const __m128i needle = _mm_set1_epi32(target);
-        for (; i + 8 <= n; i += 8) {
+        for (; i <= n - 8; i += 8) {
             const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
             const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i + 4));
             const int m0 = _mm_movemask_epi8(_mm_cmpeq_epi32(v0, needle));
@@ -217,7 +263,7 @@ ALGO_CORE_FORCEINLINE void TransposeBitMatrixWithAny(const uint64_t* row_major, 
 #endif
             }
         }
-        if (i + 4 <= n) {
+        if (i <= n - 4) {
             const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
             const int m0 = _mm_movemask_epi8(_mm_cmpeq_epi32(v0, needle));
             if (m0 != 0) {
@@ -250,7 +296,7 @@ ALGO_CORE_FORCEINLINE void TransposeBitMatrixWithAny(const uint64_t* row_major, 
         const __m128i va = _mm_set1_epi32(a);
         const __m128i vb = _mm_set1_epi32(b);
         const __m128i vc = _mm_set1_epi32(c);
-        for (; i + 4 <= n; i += 4) {
+        for (; i <= n - 4; i += 4) {
             const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
             const __m128i m = _mm_or_si128(
                 _mm_or_si128(_mm_cmpeq_epi32(x, va), _mm_cmpeq_epi32(x, vb)),
@@ -292,6 +338,17 @@ ALGO_CORE_FORCEINLINE void TransposeBitMatrixWithAny(const uint64_t* row_major, 
 }
 
 namespace eng::algo {
+[[nodiscard]] inline int64_t FastIsqrt64Exact(int64_t x) noexcept {
+    if (x <= 1LL) return x;
+    const uint64_t n = static_cast<uint64_t>(x);
+    const __m128d d = _mm_set_sd(static_cast<double>(n));
+    uint64_t r = static_cast<uint64_t>(_mm_cvtsd_f64(_mm_sqrt_sd(d, d)));
+    if (r > 3037000499ULL) r = 3037000499ULL;
+    while (r * r > n) --r;
+    while ((r + 1ULL) * (r + 1ULL) <= n) ++r;
+    return static_cast<int64_t>(r);
+}
+
 // Preserve truncation towards zero, splitting the larger signed operand first.
 [[nodiscard]] ALGO_CORE_FORCEINLINE int64_t Mul1e5Split(int64_t a, int64_t b) noexcept {
     constexpr uint64_t kHalfBias = 0x00000000B504F333ULL;
@@ -307,13 +364,161 @@ namespace eng::algo {
     return q * lo + (rem * lo) / 100000LL;
 }
 
+[[nodiscard]] ALGO_CORE_FORCEINLINE int64_t Mul1e5Exact(int64_t a, int64_t b) noexcept {
+    if (b == 0LL || a == 0LL) return 0LL;
+    return Mul1e5Split(a, b);
+}
+
 [[nodiscard]] ALGO_CORE_FORCEINLINE int32_t Floor1e5ToInt32(int64_t sum) noexcept {
     int64_t q = sum / 100000LL;
     if (sum - q * 100000LL != 0LL && sum < 0LL) --q;
     return static_cast<int32_t>(q);
 }
 
+namespace vector_detail {
+template <bool Subtract>
+ALGO_CORE_FORCEINLINE void AccumulateI64(int64_t* dst, const int64_t* src, int32_t count) noexcept {
+    int32_t i = 0;
+    for (; count - i >= 4; i += 4) {
+        const __m128i d0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + i));
+        const __m128i s0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+        const __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + i + 2));
+        const __m128i s1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i + 2));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i),     Subtract ? _mm_sub_epi64(d0, s0) : _mm_add_epi64(d0, s0));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i + 2), Subtract ? _mm_sub_epi64(d1, s1) : _mm_add_epi64(d1, s1));
+    }
+    if (count - i >= 2) {
+        const __m128i d0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + i));
+        const __m128i s0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), Subtract ? _mm_sub_epi64(d0, s0) : _mm_add_epi64(d0, s0));
+        i += 2;
+    }
+    if (i < count) {
+        const auto d = static_cast<uint64_t>(dst[i]);
+        const auto s = static_cast<uint64_t>(src[i]);
+        dst[i] = static_cast<int64_t>(Subtract ? d - s : d + s);
+    }
+}
+}
+
+ALGO_CORE_FORCEINLINE void AddI64Sse2(int64_t* dst, const int64_t* src, int32_t count) noexcept {
+    vector_detail::AccumulateI64<false>(dst, src, count);
+}
+
+ALGO_CORE_FORCEINLINE void SubI64Sse2(int64_t* dst, const int64_t* src, int32_t count) noexcept {
+    vector_detail::AccumulateI64<true>(dst, src, count);
+}
+
+ALGO_CORE_FORCEINLINE void FusedAddSubI64Sse2(int64_t* dst,
+                                      const int64_t* inc,
+                                      const int64_t* dec,
+                                      int32_t count) noexcept {
+    int32_t i = 0;
+    for (; count - i >= 4; i += 4) {
+        const __m128i b0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + i));
+        const __m128i i0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(inc + i));
+        const __m128i u0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dec + i));
+        const __m128i b1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + i + 2));
+        const __m128i i1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(inc + i + 2));
+        const __m128i u1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dec + i + 2));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i),     _mm_sub_epi64(_mm_add_epi64(b0, i0), u0));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i + 2), _mm_sub_epi64(_mm_add_epi64(b1, i1), u1));
+    }
+    if (count - i >= 2) {
+        const __m128i b0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + i));
+        const __m128i i0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(inc + i));
+        const __m128i u0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dec + i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_sub_epi64(_mm_add_epi64(b0, i0), u0));
+        i += 2;
+    }
+    if (i < count) {
+        const auto sum = static_cast<uint64_t>(dst[i]) + static_cast<uint64_t>(inc[i]);
+        dst[i] = static_cast<int64_t>(sum - static_cast<uint64_t>(dec[i]));
+    }
+}
+
+ALGO_CORE_FORCEINLINE void MaskClearI64Sse2(int64_t* dst, const int64_t* mask, int32_t count) noexcept {
+    const __m128i v_zero = _mm_setzero_si128();
+    int32_t k = 0;
+    for (; count - k >= 2; k += 2) {
+        const __m128i vm  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + k));
+        const __m128i eq32 = _mm_cmpeq_epi32(vm, v_zero);
+        const __m128i eq64 = _mm_and_si128(eq32, _mm_shuffle_epi32(eq32, 0xB1));
+        const __m128i vd  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + k));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + k), _mm_and_si128(vd, eq64));
+    }
+    if (k < count && mask[k] != 0LL) dst[k] = 0LL;
+}
+
+struct MagicDivS64 {
+    int64_t  divisor = 0;
+    uint64_t abs_d   = 0;
+    uint64_t magic   = 0;
+    uint8_t  shift   = 0;
+    uint8_t  add_ind = 0;
+};
+
+inline void BuildMagicDivS64(int64_t d, MagicDivS64& out) noexcept {
+    out = MagicDivS64{};
+    out.divisor = d;
+    if (d == 0) return;
+
+    const uint64_t ad = (d < 0) ? (0ULL - static_cast<uint64_t>(d)) : static_cast<uint64_t>(d);
+    out.abs_d = ad;
+    if (ad == 1ULL) {
+        out.magic   = 0ULL;
+        out.shift   = 0u;
+        out.add_ind = 0u;
+        return;
+    }
+    if ((ad & (ad - 1ULL)) == 0ULL) {
+#if defined(_MSC_VER) && defined(_M_X64)
+        unsigned long tz = 0;
+        _BitScanForward64(&tz, ad);
+#else
+        const auto tz = std::countr_zero(ad);
+#endif
+        out.magic   = 0ULL;
+        out.shift   = static_cast<uint8_t>(tz);
+        out.add_ind = 0u;
+        return;
+    }
+
+    const eng::fixed::SignedDivMagic sm = eng::fixed::ComputeSignedDivMagic64(ad);
+    out.magic   = sm.magic;
+    out.shift   = sm.shift;
+    out.add_ind = sm.add_num ? 1u : 0u;
+}
+
+[[nodiscard]] inline int64_t ApplyMagicDivS64(int64_t n, const MagicDivS64& m) noexcept {
+    if (m.magic == 0ULL) {
+        const uint64_t un = (n < 0) ? (0ULL - static_cast<uint64_t>(n)) : static_cast<uint64_t>(n);
+        const uint64_t q  = un >> m.shift;
+        const bool neg    = ((n ^ m.divisor) < 0);
+        return neg ? static_cast<int64_t>(0ULL - q) : static_cast<int64_t>(q);
+    }
+#if !defined(__SIZEOF_INT128__) && !(defined(_MSC_VER) && defined(_M_X64))
+    return n / m.divisor;
+#else
+#if defined(_MSC_VER) && defined(_M_X64)
+    int64_t q = __mulh(n, static_cast<int64_t>(m.magic));
+#else
+    int64_t q = static_cast<int64_t>((static_cast<__int128>(n) * static_cast<int64_t>(m.magic)) >> 64);
+#endif
+    if (m.add_ind) {
+        q = static_cast<int64_t>(static_cast<uint64_t>(q) + static_cast<uint64_t>(n));
+    }
+    q >>= m.shift;
+    q += static_cast<int64_t>(static_cast<uint64_t>(q) >> 63u);
+    return (m.divisor < 0) ? static_cast<int64_t>(0ULL - static_cast<uint64_t>(q)) : q;
+#endif
+}
+
 using ::algo::FixedDiv100kExact;
+using ::algo::Mul1e5Policy;
+using ::algo::Mul1e5Wrapped;
+using ::algo::AddWrap64;
+using ::algo::High64AllZeroSse2;
 using ::algo::Pack4Int64PosSse2;
 using ::algo::PackPositiveInt64RowSse2;
 using ::algo::Transpose8x8Bits;

@@ -221,6 +221,10 @@ inline void QuantizeSdfCellsU8(const SdfCell2D* cells,
         }
         return;
     }
+    if (radius >= 0x1p24f) {
+        std::memset(out_px, 127, pixels);
+        return;
+    }
     const float neg_r          = -radius;
     const float span           = radius - neg_r;
     const bool  can_fast_clamp = (radius < 46000.0f);
@@ -255,23 +259,27 @@ inline void BoxDownsampleU8InPlace(uint8_t* px, uint32_t w, uint32_t h, uint32_t
     const uint32_t out_w = w / ds;
     const uint32_t out_h = h / ds;
     if (out_w == 0u || out_h == 0u) return;
-    const uint32_t ds2 = ds * ds;
-    for (uint32_t oy = 0u; oy < out_h; ++oy) {
-        const uint32_t sy0 = oy * ds;
-        const uint32_t sy1 = sy0 + ds;
-        for (uint32_t ox = 0u; ox < out_w; ++ox) {
-            const uint32_t sx0 = ox * ds;
-            const uint32_t sx1 = sx0 + ds;
-            uint32_t sum = 0u;
-            for (uint32_t sy = sy0; sy < sy1; ++sy) {
-                const uint8_t* const row_p = px + sy * w;
-                for (uint32_t sx = sx0; sx < sx1; ++sx) {
-                    sum += row_p[sx];
+    const auto downsample = [&](auto area) noexcept {
+        for (uint32_t oy = 0u; oy < out_h; ++oy) {
+            const uint32_t sy0 = oy * ds;
+            const uint32_t sy1 = sy0 + ds;
+            for (uint32_t ox = 0u; ox < out_w; ++ox) {
+                const uint32_t sx0 = ox * ds;
+                const uint32_t sx1 = sx0 + ds;
+                decltype(area) sum = 0u;
+                for (uint32_t sy = sy0; sy < sy1; ++sy) {
+                    const uint8_t* const row_p = px + static_cast<size_t>(sy) * w;
+                    for (uint32_t sx = sx0; sx < sx1; ++sx) {
+                        sum += row_p[sx];
+                    }
                 }
+                px[static_cast<size_t>(oy) * out_w + ox] = static_cast<uint8_t>(sum / area);
             }
-            px[oy * out_w + ox] = static_cast<uint8_t>(sum / ds2);
         }
-    }
+    };
+    const uint64_t area = static_cast<uint64_t>(ds) * ds;
+    if (area <= UINT32_MAX / 255u) downsample(static_cast<uint32_t>(area));
+    else downsample(area);
 }
 
 inline void Blur3x3Weighted10InPlace(uint8_t* px, uint32_t w, uint32_t h, uint32_t iters) noexcept {
